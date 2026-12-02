@@ -26,3 +26,9 @@ Thumbs.db
 
 *.log
 *.hprof
+
+keystore.properties
+*.jks
+*.keystore
+
+

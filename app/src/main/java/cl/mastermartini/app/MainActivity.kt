@@ -82,7 +82,7 @@ private fun titleFor(route: String?) = when {
     route.startsWith("recipe_edit/") -> "Editar receta"
     route.startsWith("post_edit/") -> "Editar publicación"
     else -> when (route) {
-        "feed" -> "Master Martini"; "recipes" -> "Recetas"; "profile" -> "Mi perfil"
+        "feed" -> "Master Martini";"ideas"->"Ideas del mundo";"messages"->"Mensajes recibidos" ; "recipes" -> "Recetas"; "profile" -> "Mi perfil"
         "accessibility" -> "Accesibilidad"; "recipe_form" -> "Nueva receta"; "post_form" -> "Nueva publicación"
         "quiz" -> "Encuesta de intereses"; "contact" -> "Contacto"; "dashboard" -> "Panel de segmentación"
         else -> ""
@@ -130,6 +130,12 @@ private fun MainNav(user: UserEntity, auth: AuthViewModel, settings: SettingsVie
                     if (!isTab) IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") }
                 },
                 actions = {
+                    if (route == "recipes") IconButton(onClick = { nav.navigate("ideas") }) {
+                        Icon(Icons.Filled.Lightbulb, "Ideas de postres del mundo")
+                    }
+                    if (user.role == "MARKETING" && route != "messages") IconButton(onClick = { nav.navigate("messages") }) {
+                        Icon(Icons.Filled.Inbox, "Mensajes de contacto recibidos")
+                    }
                     if (route != "contact") IconButton(onClick = { nav.navigate("contact") }) { Icon(Icons.Filled.SupportAgent, "Contacto de la marca") }
                 }
             )
@@ -159,6 +165,8 @@ private fun MainNav(user: UserEntity, auth: AuthViewModel, settings: SettingsVie
                 val posts by content.posts.collectAsState()
                 posts.firstOrNull { it.id == id }?.let { PostFormScreen(user, content, editing = it) { nav.popBackStack() } }
             }
+            composable("ideas") { IdeasScreen() }
+            composable("messages") { MessagesScreen() }
             composable("recipes") { RecipesScreen(user, content, onOpen = { nav.navigate("recipe/$it") }, onNew = { content.recipeForm.reset(); nav.navigate("recipe_form") }) }
             composable("recipe/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
                 val id = entry.arguments!!.getLong("id")

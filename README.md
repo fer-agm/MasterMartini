@@ -58,3 +58,75 @@ Marketing: mkt@demo.cl / Mkt12345  // Código de registro: MKT2026
 
 Test unitario se ejecutan desde Antroid Studio
 
+# entrega 2
+Junto a la entrega anterior, se hicieron los siguientes cambios.
+
+Se agregó el microservicio martini-contact-service.
+
+Microservicio con spring boot 3 / java 17
+→ Recibe los mensajes del formulario de contacto de la app y se los entrega a Marketing
+
+## Requisitos:
+- JDK 17 
+- Maven 3.9
+
+## Ejecución
+```bash
+mvn spring-boot:run
+```
+
+queda en`http://localhost:8080`. 
+
+Se puede comprobar que funciona abriendo `http://localhost:8080/api/health`.
+
+
+## Endpoints
+| Método | Ruta | Descripción | Respuesta |
+|---|---|---|---|
+| GET | `/api/health` | Estado del servicio | `200 {"status":"UP"}` |
+| POST | `/api/contact-messages` | Guarda un mensaje | `201` + mensaje guardado / `400` con errores por campo |
+| GET | `/api/contact-messages` | Lista (más nuevos primero) | `200 [ ... ]` |
+| DELETE | `/api/contact-messages/{id}` | Elimina un mensaje | `204` / `404` |
+
+
+Tiene las mismas reglas de validación que el formulario de la app:
+nombre 3-80 caracteres
+correo con formato válido
+mensaje de 10 a 2000 caracteres.
+
+## Datos
+H2 en archivo `./data/martini-contact` para que los mensajes sobrevivan a un reinicio.: `http://localhost:8080/h2-console`
+(JDBC URL `jdbc:h2:file:./data/martini-contact`, usuario `sa`, sin contraseña).
+
+## pruebas
+```bash
+mvn test
+```
+
+## conectar la app android
+Emulador de la app apunta a `http://10.0.2.2:8080/`
+Un celular real se tiene que conectar a la misma red wifi, averiguar la ip del pc (ipconfig > dirección IPv6), cambiarla en `RemoteConfig.CONTACT_SERVICE_URL` y agregarla en `res/xml/network_security_config.xml`.
+
+
+## LIMITACIONES!!!!!
+Si no está corriendo el servidor, no funcionan algunas cosas.
+Cosas que sí:
+    - Iniciar sesión en cuentas de los seeders.
+    - Ver y buscar recetas, favoritos, filtros.
+    - Ver el feed de inicio.
+    - Chef y marketing tienen crud de recetas y publicaciones.
+    - Encuesta de intereses, foto de perfil con la cámara, accesibilidad, pantalla de contacto 
+    (llamar, whatsapp, mapa)
+
+Cosas que no:
+    - Crear cuenta nueva.
+    - Iniciar sesión en una cuenta nueva o creada en otro dispositivo.
+    - El panel de marketing muestre todos los clientes.
+    - Enviar o ver mensajes del formulario de contacto y guardar la encuesta en la base central.
+
+Cosas que necesitan internet (no el servidor):
+    - Ideas del mundo (TheMealDB) y miniaturas de YouTube.
+
+Actualmente sólo los usuarios se centralizan. Las recetas y publicaciones siguen guardadas solo en Room, en cada teléfono. Si marketing publica algo en su teléfono, otros dispositivos no lo van a ver. 
+
+Para que se centralice tiene que estar en el mismo wifi que el servidor, con la IP del pc configurada en la app y en network_security_config.xml

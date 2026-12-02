@@ -54,7 +54,8 @@ import cl.mastermartini.app.viewmodel.SettingsViewModel
 import coil.compose.AsyncImage
 import java.io.File
 import kotlin.math.abs
-
+import androidx.lifecycle.viewmodel.compose.viewModel
+import cl.mastermartini.app.viewmodel.ContactSyncViewModel
 // ───────────────────────── PERFIL ─────────────────────────
 
 @Composable
@@ -239,6 +240,7 @@ fun ContactScreen(user: UserEntity, vm: ContentViewModel, openWhatsApp: (Context
     val f = vm.contactForm
     val ctx = LocalContext.current
     val haptics = LocalHaptics.current
+    val sync: ContactSyncViewModel = viewModel()
     LaunchedEffect(Unit) { if (f.value("name").isBlank()) { f.set("name", user.name); f.set("email", user.email) } }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -266,12 +268,24 @@ fun ContactScreen(user: UserEntity, vm: ContentViewModel, openWhatsApp: (Context
         Button(
             onClick = {
                 if (f.validateAll()) {
-                    sendEmail(ctx, BRAND_EMAIL, "Consulta de ${f.value("name")}", f.value("message") + "\n\nContacto: " + f.value("email"))
-                    f.set("message", ""); 
+                    val name = f.value("name"); val email = f.value("email"); val msg = f.value("message")
+                    sync.send(name, email, msg) { ok ->
+                        if (ok) {
+                            Toast.makeText(ctx, "¡Mensaje enviado! Te responderemos pronto.", Toast.LENGTH_LONG).show()
+                            f.reset(); f.set("name", name); f.set("email", email)      // limpia solo el mensaje
+                        } else {
+                            Toast.makeText(ctx, "No pudimos conectar con el servidor. Abriendo tu correo…", Toast.LENGTH_LONG).show()
+                            sendEmail(ctx, BRAND_EMAIL, "Consulta de $name", "$msg\n\nContacto: $email")   // plan alternativo
+                        }
+                    }
                 } else buzz(ctx, haptics)
             },
+            enabled = !sync.sending,
             modifier = Modifier.fillMaxWidth().height(56.dp)
-        ) { Icon(Icons.Filled.Send, null); Spacer(Modifier.width(8.dp)); Text("Enviar mensaje") }
+        ) {
+            Icon(Icons.Filled.Send, null); Spacer(Modifier.width(8.dp))
+            Text(if (sync.sending) "Enviando…" else "Enviar mensaje")
+        }
     }
 }
 
