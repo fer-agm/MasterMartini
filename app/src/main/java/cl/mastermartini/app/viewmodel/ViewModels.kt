@@ -39,39 +39,42 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearError() { error = null }
 
+    /** El inicio de sesión se valida en el servidor; sin conexión solo entran cuentas ya guardadas en este teléfono. */
     fun login(onInvalid: () -> Unit) {
+        if (loading) return
         if (!loginForm.validateAll()) { onInvalid(); return }
         viewModelScope.launch {
             loading = true
-            val u = repo.login(loginForm.value("email"), loginForm.value("password"))
-            if (u == null) { error = "Correo o contraseña incorrectos"; onInvalid() }
-            else { error = null; settings.setUser(u.id); loginForm.reset() }
+            when (val r = repo.login(loginForm.value("email"), loginForm.value("password"))) {
+                is AuthResult.Ok -> { error = null; settings.setUser(r.user.id); loginForm.reset() }
+                is AuthResult.Failed -> { error = r.message; onInvalid() }
+            }
             loading = false
         }
     }
 
+    /** Crear una cuenta requiere el servidor: así todos los usuarios quedan en la base de datos central. */
     fun register(onInvalid: () -> Unit) {
+        if (loading) return
         val f = registerForm
         if (!f.validateAll()) { onInvalid(); return }
         viewModelScope.launch {
             loading = true
-            if (repo.emailExists(f.value("email"))) {
-                error = "Ese correo ya está registrado"; onInvalid()
-            } else {
-                val role = f.value("role")
-                val client = role == UserRole.CLIENT.name
-                val u = repo.register(
-                    UserEntity(
-                        name = f.value("name").trim(), email = f.value("email"), passwordHash = "",
-                        role = role, phone = f.value("phone"),
-                        rut = if (client) f.value("rut") else "",
-                        businessType = if (client) f.value("businessType") else "",
-                        businessSize = if (client) f.value("businessSize") else ""
-                    ), f.value("password")
-                )
-                error = null
-                settings.setUser(u.id)
-                registerForm.reset()
+            val role = f.value("role")
+            val client = role == UserRole.CLIENT.name
+            val result = repo.register(
+                UserEntity(
+                    name = f.value("name").trim(), email = f.value("email"), passwordHash = "",
+                    role = role, phone = f.value("phone"),
+                    rut = if (client) f.value("rut") else "",
+                    businessType = if (client) f.value("businessType") else "",
+                    businessSize = if (client) f.value("businessSize") else ""
+                ),
+                f.value("password"), f.value("code")
+            )
+            when (result) {
+                is AuthResult.Ok -> { error = null; settings.setUser(result.user.id); registerForm.reset() }
+                is AuthResult.Failed -> { error = result.message; onInvalid() }
             }
             loading = false
         }
@@ -96,10 +99,26 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
     val recipes = repo.observeRecipes().state(emptyList())
     val posts = repo.observePosts().state(emptyList())
     val clients = repo.observeClients().state(emptyList())
+//    val courses = repo.observeCourses().state(emptyList())
 
     val recipeForm = Forms.recipe()
     val postForm = Forms.post()
     val contactForm = Forms.contact()
+
+    /** true cuando la última sincronización con el servidor falló: se muestra la copia guardada en el teléfono. */
+    var offline by mutableStateOf(false); private set
+
+    /** Mensaje para mostrar al usuario (Snackbar) cuando una escritura en el servidor falla. */
+    var notice by mutableStateOf<String?>(null); private set
+    fun consumeNotice() { notice = null }
+
+    private var busy = false
+
+    /** Trae recetas y publicaciones del servidor. La pantalla la llama cada pocos segundos mientras está abierta. */
+    suspend fun sync() { offline = repo.syncContent().isFailure }
+
+    /** Panel de Marketing: clientes de la base central. */
+    suspend fun refreshClients() { repo.refreshClients() }
 
     fun recipe(id: Long) = repo.observeRecipe(id)
     fun favorites(userId: Long) = repo.observeFavorites(userId)
@@ -107,16 +126,28 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repo.toggleFavorite(userId, recipeId, isFav) }
     }
 
+    /** Ejecuta una escritura contra el servidor; si falla muestra el motivo y no cierra la pantalla. */
+    private fun write(onInvalid: () -> Unit, onDone: () -> Unit, action: suspend () -> Outcome) {
+        if (busy) return
+        viewModelScope.launch {
+            busy = true
+            when (val o = action()) {
+                Outcome.Done -> onDone()
+                is Outcome.Failed -> { notice = o.message; onInvalid() }
+            }
+            busy = false
+        }
+    }
+
     fun saveRecipe(user: UserEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
         val f = recipeForm
         if (!f.validateAll()) { onInvalid(); return }
-        viewModelScope.launch {
-            repo.addRecipe(RecipeEntity(
+        write(onInvalid, { f.reset(); onDone() }) {
+            repo.addRecipe(user, RecipeEntity(
                 title = f.value("title").trim(), category = f.value("category"),
                 description = f.value("description").trim(), ingredients = f.value("ingredients").trim(),
                 steps = f.value("steps").trim(), videoUrl = f.value("videoUrl").trim(),
                 authorId = user.id, authorName = user.name))
-            f.reset(); onDone()
         }
     }
 
@@ -131,26 +162,24 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
         f.set("videoUrl", r.videoUrl)
     }
 
-    fun updateRecipe(original: RecipeEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
+    fun updateRecipe(user: UserEntity, original: RecipeEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
         val f = recipeForm
         if (!f.validateAll()) { onInvalid(); return }
-        viewModelScope.launch {
+        write(onInvalid, { f.reset(); onDone() }) {
             // copy() conserva id, autor y fecha de creación
-            repo.updateRecipe(original.copy(
+            repo.updateRecipe(user, original.copy(
                 title = f.value("title").trim(), category = f.value("category"),
                 description = f.value("description").trim(), ingredients = f.value("ingredients").trim(),
                 steps = f.value("steps").trim(), videoUrl = f.value("videoUrl").trim()))
-            f.reset(); onDone()
         }
     }
 
     fun savePost(user: UserEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
         val f = postForm
         if (!f.validateAll()) { onInvalid(); return }
-        viewModelScope.launch {
-            repo.addPost(PostEntity(title = f.value("title").trim(), body = f.value("body").trim(),
+        write(onInvalid, { f.reset(); onDone() }) {
+            repo.addPost(user, PostEntity(title = f.value("title").trim(), body = f.value("body").trim(),
                 videoUrl = f.value("videoUrl").trim(), authorName = user.name))
-            f.reset(); onDone()
         }
     }
 
@@ -162,20 +191,24 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
         f.set("videoUrl", p.videoUrl)
     }
 
-    fun updatePost(original: PostEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
+    fun updatePost(user: UserEntity, original: PostEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
         val f = postForm
         if (!f.validateAll()) { onInvalid(); return }
-        viewModelScope.launch {
+        write(onInvalid, { f.reset(); onDone() }) {
             // copy() conserva id, autor y fecha original
-            repo.updatePost(original.copy(
+            repo.updatePost(user, original.copy(
                 title = f.value("title").trim(), body = f.value("body").trim(),
                 videoUrl = f.value("videoUrl").trim()))
-            f.reset(); onDone()
         }
     }
 
-    fun deleteRecipe(id: Long) { viewModelScope.launch { repo.deleteRecipe(id) } }
-    fun deletePost(id: Long) { viewModelScope.launch { repo.deletePost(id) } }
+    fun deleteRecipe(user: UserEntity, id: Long) {
+        write(onInvalid = {}, onDone = {}) { repo.deleteRecipe(user, id) }
+    }
+
+    fun deletePost(user: UserEntity, id: Long) {
+        write(onInvalid = {}, onDone = {}) { repo.deletePost(user, id) }
+    }
 }
 
 class ProfileViewModel(app: Application) : AndroidViewModel(app) {

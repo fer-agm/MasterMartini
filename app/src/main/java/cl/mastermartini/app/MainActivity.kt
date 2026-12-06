@@ -21,6 +21,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
@@ -30,6 +34,8 @@ import cl.mastermartini.app.ui.components.LocalHaptics
 import cl.mastermartini.app.ui.screens.*
 import cl.mastermartini.app.ui.theme.MartiniTheme
 import cl.mastermartini.app.viewmodel.*
+import kotlinx.coroutines.delay
+
 
 
 class MainActivity : ComponentActivity() {
@@ -67,10 +73,31 @@ private fun AuthNav(auth: AuthViewModel) {
     }
 }
 
+/** Cada cuánto consultan los dispositivos al servidor por cambios (recetas, feed, clientes). */
+private const val SYNC_INTERVAL_MS = 10_000L
+
+/** Ejecuta [action] ahora y luego cada [intervalMs] mientras la app esté visible; se detiene al ir a segundo plano. */
+@Composable
+private fun PollWhileStarted(intervalMs: Long, action: suspend () -> Unit) {
+    val owner = LocalLifecycleOwner.current
+    val current by rememberUpdatedState(action)
+    LaunchedEffect(owner, intervalMs) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                current()
+                delay(intervalMs)
+            }
+        }
+    }
+}
+
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
+/* Elegir entre construcción y croissant para el módulo de recetas!! */
 private val tabs = listOf(
     Tab("feed", "Inicio", Icons.Filled.Home),
+//    Tab("courses","Cursos", Icons.Filled.BakeryDining),
+//    Tab("courses","Cursos", Icons.Filled.Construction),
     Tab("recipes", "Recetas", Icons.Filled.RestaurantMenu),
     Tab("profile", "Perfil", Icons.Filled.Person),
     Tab("accessibility", "Accesibilidad", Icons.Filled.Accessibility)
@@ -85,6 +112,7 @@ private fun titleFor(route: String?) = when {
         "feed" -> "Master Martini";"ideas"->"Ideas del mundo";"messages"->"Mensajes recibidos" ; "recipes" -> "Recetas"; "profile" -> "Mi perfil"
         "accessibility" -> "Accesibilidad"; "recipe_form" -> "Nueva receta"; "post_form" -> "Nueva publicación"
         "quiz" -> "Encuesta de intereses"; "contact" -> "Contacto"; "dashboard" -> "Panel de segmentación"
+        //"courses" -> "Cursos"
         else -> ""
     }
 }
@@ -122,7 +150,17 @@ private fun MainNav(user: UserEntity, auth: AuthViewModel, settings: SettingsVie
     val route = entry?.destination?.route
     val isTab = tabs.any { it.route == route }
 
+    // Recetas y feed: se actualizan solos desde el servidor en todos los dispositivos
+    PollWhileStarted(SYNC_INTERVAL_MS) { content.sync() }
+
+    // Errores al guardar/eliminar contra el servidor
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(content.notice) {
+        content.notice?.let { snackbar.showSnackbar(it); content.consumeNotice() }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Text(titleFor(route)) },
@@ -152,7 +190,13 @@ private fun MainNav(user: UserEntity, auth: AuthViewModel, settings: SettingsVie
             }
         }
     ) { pad ->
-        NavHost(nav, startDestination = "feed", modifier = Modifier.padding(pad),
+        Column(Modifier.padding(pad)) {
+        if (content.offline) Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+            Text("Sin conexión con el servidor · mostrando contenido guardado",
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+        }
+        NavHost(nav, startDestination = "feed", modifier = Modifier.weight(1f).fillMaxWidth(),
             enterTransition = { fadeIn() }, exitTransition = { fadeOut() }) {
             composable("feed") {
                 FeedScreen(user, content,
@@ -187,8 +231,14 @@ private fun MainNav(user: UserEntity, auth: AuthViewModel, settings: SettingsVie
             composable("quiz") { QuizScreen(user, profile) { nav.popBackStack() } }
             composable("accessibility") { AccessibilityScreen(prefs, settings) }
          //   composable("contact") { ContactScreen(user, content,) }
-            composable("dashboard") { DashboardScreen(content) }
+            composable("dashboard") {
+                PollWhileStarted(SYNC_INTERVAL_MS) { content.refreshClients() }
+                DashboardScreen(content)
+            }
             composable("contact") { ContactScreen(user, content, ::openWhatsApp) }
+
+//            composable("courses") { CoursesScreen(content) }
+        }
         }
     }
 }

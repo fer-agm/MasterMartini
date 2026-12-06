@@ -1,47 +1,253 @@
 package cl.mastermartini.app.data
 
+import androidx.room.withTransaction
+import cl.mastermartini.app.data.remote.ContentRemoteRepository
+import cl.mastermartini.app.data.remote.PostDto
+import cl.mastermartini.app.data.remote.PostRequestDto
+import cl.mastermartini.app.data.remote.RecipeDto
+import cl.mastermartini.app.data.remote.RecipeRequestDto
+import cl.mastermartini.app.data.remote.UserDto
+import cl.mastermartini.app.data.remote.UserRemoteRepository
+import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import retrofit2.HttpException
 
-class Repository(private val db: AppDatabase) {
+sealed interface AuthResult {
+    data class Ok(val user: UserEntity) : AuthResult
+    data class Failed(val message: String) : AuthResult
+}
+
+/** Resultado de crear/editar/borrar una receta o publicación en el servidor. */
+sealed interface Outcome {
+    data object Done : Outcome
+    data class Failed(val message: String) : Outcome
+}
+
+/**
+ * Usuarios -> martini-contact-service. Recetas y publicaciones -> martini-content-service.
+ * Room funciona como copia local: se lee siempre desde ahí (la pantalla se actualiza sola)
+ * y [syncContent] la deja igual a lo que hay en el servidor.
+ */
+class Repository(
+    private val db: AppDatabase,
+    private val remote: UserRemoteRepository,
+    private val content: ContentRemoteRepository
+) {
+    /** Evita que una sincronización y una escritura se pisen (p. ej. que reaparezca algo recién borrado). */
+    private val contentLock = Mutex()
 
     private fun hash(email: String, pass: String): String =
         MessageDigest.getInstance("SHA-256").digest("mm|${email.lowercase()}|$pass".toByteArray())
             .joinToString("") { "%02x".format(it) }
 
-    suspend fun login(email: String, pass: String): UserEntity? {
-        val u = db.users().byEmail(email.trim().lowercase()) ?: return null
-        return if (u.passwordHash == hash(u.email, pass)) u else null
+    // ───────────────────────── USUARIOS ─────────────────────────
+
+    suspend fun login(email: String, pass: String): AuthResult {
+        val mail = email.trim().lowercase()
+        return remote.login(mail, pass).fold(
+            onSuccess = { AuthResult.Ok(cacheUser(it, hash(mail, pass))) },
+            onFailure = { e ->
+                when {
+                    e is HttpException && e.code() == 401 -> AuthResult.Failed("Correo o contraseña incorrectos")
+                    e is IOException -> localLogin(mail, pass)
+                    else -> AuthResult.Failed("No se pudo iniciar sesión. Intenta de nuevo.")
+                }
+            })
     }
 
-    suspend fun emailExists(email: String) = db.users().byEmail(email.trim().lowercase()) != null
+    private suspend fun localLogin(email: String, pass: String): AuthResult {
+        val u = db.users().byEmail(email)
+        return if (u != null && u.passwordHash == hash(u.email, pass)) AuthResult.Ok(u)
+        else AuthResult.Failed("Sin conexión con el servidor. Revisa tu internet o que el servicio esté encendido.")
+    }
 
-    suspend fun register(u: UserEntity, plainPassword: String): UserEntity {
+    suspend fun register(u: UserEntity, plainPassword: String, accessCode: String): AuthResult {
         val email = u.email.trim().lowercase()
-        val e = u.copy(email = email, passwordHash = hash(email, plainPassword))
-        return e.copy(id = db.users().insert(e))
+        return remote.register(u.name, email, plainPassword, u.role, u.phone, u.rut, u.businessType, u.businessSize, accessCode)
+            .fold(
+                onSuccess = { AuthResult.Ok(cacheUser(it, hash(email, plainPassword))) },
+                onFailure = { e ->
+                    AuthResult.Failed(when {
+                        e is HttpException && e.code() == 409 -> "Ese correo ya está registrado"
+                        e is HttpException && e.code() == 403 -> "Código de acceso incorrecto"
+                        e is HttpException && e.code() == 400 -> "Revisa los datos ingresados"
+                        e is IOException -> "Sin conexión con el servidor. No se puede crear la cuenta sin conexión."
+                        else -> "No se pudo crear la cuenta. Intenta de nuevo."
+                    })
+                })
+    }
+
+    /** Guarda en Room al usuario que devolvió el servidor, usando el id DEL SERVIDOR y conservando la foto local. */
+    private suspend fun cacheUser(dto: UserDto, localHash: String): UserEntity {
+        val id = requireNotNull(dto.id) { "El servidor no devolvió id" }
+        val entity = UserEntity(
+            id = id, name = dto.name.orEmpty(), email = dto.email.orEmpty(), passwordHash = localHash,
+            role = dto.role.orEmpty(), phone = dto.phone.orEmpty(), rut = dto.rut.orEmpty(),
+            businessType = dto.businessType.orEmpty(), businessSize = dto.businessSize.orEmpty(),
+            photoPath = db.users().byId(id)?.photoPath, quizAnswers = dto.quizAnswers.orEmpty())
+        db.users().upsert(entity)
+        return entity
+    }
+
+    /** Panel de Marketing: trae todos los clientes de la base central a Room (la pantalla ya observa Room). */
+    suspend fun refreshClients(): Result<Unit> = remote.clients().map { list ->
+        val keep = mutableListOf<Long>()
+        for (dto in list) {
+            val id = dto.id ?: continue
+            keep += id
+            val old = db.users().byId(id)
+            db.users().upsert(UserEntity(
+                id = id, name = dto.name.orEmpty(), email = dto.email.orEmpty(),
+                passwordHash = old?.passwordHash.orEmpty(),
+                role = dto.role.orEmpty(), phone = dto.phone.orEmpty(), rut = dto.rut.orEmpty(),
+                businessType = dto.businessType.orEmpty(), businessSize = dto.businessSize.orEmpty(),
+                photoPath = old?.photoPath, quizAnswers = dto.quizAnswers.orEmpty()))
+        }
+        db.users().deleteClientsNotIn(keep)
+    }
+
+    suspend fun saveQuiz(id: Long, answers: String): Result<*> {
+        db.users().saveQuiz(id, answers)
+        return remote.saveQuiz(id, answers)
     }
 
     fun observeUser(id: Long) = db.users().observe(id)
     fun observeClients() = db.users().observeClients()
-    suspend fun saveQuiz(id: Long, answers: String) = db.users().saveQuiz(id, answers)
     suspend fun savePhoto(id: Long, path: String?) = db.users().savePhoto(id, path)
+
+    // ───────────────────── RECETAS Y FEED (microservicio de contenido) ─────────────────────
 
     fun observeRecipes() = db.recipes().observeAll()
     fun observeRecipe(id: Long) = db.recipes().observe(id)
-    suspend fun addRecipe(r: RecipeEntity) = db.recipes().insert(r)
-    suspend fun deleteRecipe(id: Long) { db.favorites().deleteForRecipe(id); db.recipes().delete(id) }
-    suspend fun updateRecipe(r: RecipeEntity) = db.recipes().update(r)
     fun observePosts() = db.posts().observeAll()
-    suspend fun addPost(p: PostEntity) = db.posts().insert(p)
-    suspend fun updatePost(p: PostEntity) = db.posts().update(p)
-    suspend fun deletePost(id: Long) = db.posts().delete(id)
+
+    /**
+     * Deja Room igual al servidor: inserta/actualiza lo que llegó y borra lo que ya no existe
+     * (eliminado desde otro dispositivo). Si el servidor no responde, Room queda como estaba.
+     */
+    suspend fun syncContent(): Result<Unit> = contentLock.withLock {
+        val recipes = content.recipes()
+        val posts = content.posts()
+        val failure = recipes.exceptionOrNull() ?: posts.exceptionOrNull()
+        if (failure != null) Result.failure<Unit>(failure)
+        else try {
+            db.withTransaction {
+                applyRecipes(recipes.getOrThrow())
+                applyPosts(posts.getOrThrow())
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure<Unit>(e)
+        }
+    }
+
+    private suspend fun applyRecipes(list: List<RecipeDto>) {
+        val entities = list.mapNotNull { it.toEntity() }
+        db.recipes().upsertAll(entities)
+        val keep = entities.map { it.id }.toSet()
+        db.recipes().ids().filterNot { it in keep }.forEach { removeRecipeLocally(it) }
+    }
+
+    private suspend fun applyPosts(list: List<PostDto>) {
+        val entities = list.mapNotNull { it.toEntity() }
+        db.posts().upsertAll(entities)
+        val keep = entities.map { it.id }.toSet()
+        db.posts().ids().filterNot { it in keep }.forEach { db.posts().delete(it) }
+    }
+
+    private suspend fun removeRecipeLocally(id: Long) {
+        db.favorites().deleteForRecipe(id)
+        db.recipes().delete(id)
+    }
+
+    suspend fun addRecipe(user: UserEntity, r: RecipeEntity): Outcome = contentLock.withLock {
+        content.createRecipe(user.id, user.role, r.toRequest()).fold(
+            onSuccess = { dto -> dto.toEntity()?.let { db.recipes().upsert(it) }; Outcome.Done },
+            onFailure = { Outcome.Failed(it.writeError("guardar la receta")) })
+    }
+
+    suspend fun updateRecipe(user: UserEntity, r: RecipeEntity): Outcome = contentLock.withLock {
+        content.updateRecipe(r.id, user.id, user.role, r.toRequest()).fold(
+            onSuccess = { dto -> dto.toEntity()?.let { db.recipes().upsert(it) }; Outcome.Done },
+            onFailure = { Outcome.Failed(it.writeError("guardar los cambios")) })
+    }
+
+    suspend fun deleteRecipe(user: UserEntity, id: Long): Outcome = contentLock.withLock {
+        content.deleteRecipe(id, user.id, user.role).fold(
+            onSuccess = { removeRecipeLocally(id); Outcome.Done },
+            onFailure = { e ->
+                // 404 = ya la borró otro dispositivo: el resultado que se quería ya se cumplió
+                if (e is HttpException && e.code() == 404) { removeRecipeLocally(id); Outcome.Done }
+                else Outcome.Failed(e.writeError("eliminar la receta"))
+            })
+    }
+
+    suspend fun addPost(user: UserEntity, p: PostEntity): Outcome = contentLock.withLock {
+        content.createPost(user.id, user.role, p.toRequest()).fold(
+            onSuccess = { dto -> dto.toEntity()?.let { db.posts().upsert(it) }; Outcome.Done },
+            onFailure = { Outcome.Failed(it.writeError("publicar")) })
+    }
+
+    suspend fun updatePost(user: UserEntity, p: PostEntity): Outcome = contentLock.withLock {
+        content.updatePost(p.id, user.id, user.role, p.toRequest()).fold(
+            onSuccess = { dto -> dto.toEntity()?.let { db.posts().upsert(it) }; Outcome.Done },
+            onFailure = { Outcome.Failed(it.writeError("guardar los cambios")) })
+    }
+
+    suspend fun deletePost(user: UserEntity, id: Long): Outcome = contentLock.withLock {
+        content.deletePost(id, user.id, user.role).fold(
+            onSuccess = { db.posts().delete(id); Outcome.Done },
+            onFailure = { e ->
+                if (e is HttpException && e.code() == 404) { db.posts().delete(id); Outcome.Done }
+                else Outcome.Failed(e.writeError("eliminar la publicación"))
+            })
+    }
+
+    private fun Throwable.writeError(what: String): String = when {
+        this is HttpException && code() == 403 -> "No tienes permiso para $what."
+        this is HttpException && code() == 404 -> "Ya no existe en el servidor (otro dispositivo pudo haberlo eliminado)."
+        this is HttpException && (code() == 400 || code() == 401) -> "No se pudo $what: datos o sesión no válidos."
+        this is IOException -> "Sin conexión con el servidor. No se pudo $what."
+        else -> "No se pudo $what. Intenta de nuevo."
+    }
+
+    private fun RecipeEntity.toRequest() = RecipeRequestDto(
+        title = title, category = category, description = description, ingredients = ingredients,
+        steps = steps, videoUrl = videoUrl, authorName = authorName)
+
+    private fun PostEntity.toRequest() = PostRequestDto(
+        title = title, body = body, videoUrl = videoUrl, authorName = authorName)
+
+    private fun RecipeDto.toEntity(): RecipeEntity? {
+        val recipeId = this.id ?: return null
+        val recipeTitle = this.title ?: return null
+        return RecipeEntity(
+            id = recipeId, title = recipeTitle, category = category.orEmpty(), description = description.orEmpty(),
+            ingredients = ingredients.orEmpty(), steps = steps.orEmpty(), videoUrl = videoUrl.orEmpty(),
+            authorId = authorId ?: 0L, authorName = authorName.orEmpty(),
+            createdAt = createdAt ?: System.currentTimeMillis())
+    }
+
+    private fun PostDto.toEntity(): PostEntity? {
+        val postId = this.id ?: return null
+        val postTitle = this.title ?: return null
+        return PostEntity(
+            id = postId, title = postTitle, body = body.orEmpty(), videoUrl = videoUrl.orEmpty(),
+            authorName = authorName.orEmpty(), createdAt = createdAt ?: System.currentTimeMillis())
+    }
+
+    // ───────────────────────── FAVORITOS (locales a cada dispositivo) ─────────────────────────
 
     fun observeFavorites(userId: Long): Flow<Set<Long>> = db.favorites().observe(userId).map { it.toSet() }
     suspend fun toggleFavorite(userId: Long, recipeId: Long, isFav: Boolean) {
         if (isFav) db.favorites().delete(userId, recipeId) else db.favorites().insert(FavoriteEntity(userId, recipeId))
     }
+
+    // ───────────────────────── DATOS DE EJEMPLO (primer inicio sin conexión) ─────────────────────────
 
     suspend fun seedIfEmpty() {
         if (db.users().count() > 0) return

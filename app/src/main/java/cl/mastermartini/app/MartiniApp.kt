@@ -5,13 +5,15 @@ import android.content.Context
 import cl.mastermartini.app.data.AppDatabase
 import cl.mastermartini.app.data.Repository
 import cl.mastermartini.app.data.SettingsStore
+import cl.mastermartini.app.viewmodel.Remote
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class AppContainer(ctx: Context) {
     val db = AppDatabase.build(ctx)
-    val repo = Repository(db)
+    // Una sola instancia de acceso a cada microservicio para toda la app
+    val repo = Repository(db, Remote.users, Remote.content)
     val settings = SettingsStore(ctx)
 }
 

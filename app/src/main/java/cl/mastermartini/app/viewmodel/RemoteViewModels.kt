@@ -6,8 +6,10 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import cl.mastermartini.app.data.remote.ContactMessage
+import cl.mastermartini.app.data.remote.ContentRemoteRepository
 import cl.mastermartini.app.data.remote.DessertIdea
 import cl.mastermartini.app.data.remote.RemoteRepository
+import cl.mastermartini.app.data.remote.UserRemoteRepository
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +27,8 @@ sealed interface UiState<out T> {
 /** Una sola instancia de acceso a la red para toda la app. */
 object Remote {
     val repo: RemoteRepository by lazy { RemoteRepository.create() }
+    val users: UserRemoteRepository by lazy { UserRemoteRepository.create() }
+    val content: ContentRemoteRepository by lazy { ContentRemoteRepository.create() }
 }
 
 internal fun Throwable.friendlyMessage(): String = when (this) {

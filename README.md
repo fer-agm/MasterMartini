@@ -18,7 +18,7 @@ Marketing tiene acceso para crear, editar, y eliminar las publicaciones de inici
 
 En el panel de segmentación Salen todos los clientes y los datos que completaron al registrar el perfil. También se puede filtrar por intereses.
 
-Todos los perfiles pueden acceder las configuraciones de accesibilidad, así como a la ventana de contacto de Master Martini. Tiene los datos para llamar, enviar correos, verlo en el mapa, el sitio web, y escribir por whatsapp.
+Todos los perfiles pueden acceder las configuraciones de accesibilidad, así como a la ventana de contacto de Master Martini. Tiene los datos para llamar, enviar correos, verlo en el mapa, el sitio web, y escribir por whatsapp, enviar mensajes por dentro de la app.
 
 Llamar abre el teléfono/teclado. Correo abre Gmail. Cómo llegar abre el mapa con la ubicación, el sitio web lleva a la página de retail oficial de la marca, y whatsapp abre la aplicación whatsapp si ésta está instalada.
 Todas las opciones cuando se abren ya están con la información que corresponde (teléfono el número, cómo llegar la dirección en maps, etc).
@@ -61,10 +61,11 @@ Test unitario se ejecutan desde Antroid Studio
 # entrega 2
 Junto a la entrega anterior, se hicieron los siguientes cambios.
 
-Se agregó el microservicio martini-contact-service.
+Se agregaron los microservicios martini-contact-service (puerto 8080) y  martini-content-service (puerto 8081)
 
-Microservicio con spring boot 3 / java 17
-→ Recibe los mensajes del formulario de contacto de la app y se los entrega a Marketing
+Microservicios con spring boot 3 / java 17
+contact → Recibe los mensajes del formulario de contacto de la app y se los entrega a Marketing.
+content → Todas las recetas y publicaciones del feed van al servidor. Si hay conexión, se actualiza en todos los dispositivos. Si no hay, se muestra la última copia guardada y se muestra un aviso.
 
 ## Requisitos:
 - JDK 17 
@@ -75,9 +76,9 @@ Microservicio con spring boot 3 / java 17
 mvn spring-boot:run
 ```
 
-queda en`http://localhost:8080`. 
+quedan en `http://localhost:8080` y `http://localhost:8081`m
 
-Se puede comprobar que funciona abriendo `http://localhost:8080/api/health`.
+Se puede comprobar que funcionan abriendo `http://localhost:8080/api/health` y `http://localhost:8081/api/health`.
 
 
 ## Endpoints
@@ -87,6 +88,15 @@ Se puede comprobar que funciona abriendo `http://localhost:8080/api/health`.
 | POST | `/api/contact-messages` | Guarda un mensaje | `201` + mensaje guardado / `400` con errores por campo |
 | GET | `/api/contact-messages` | Lista (más nuevos primero) | `200 [ ... ]` |
 | DELETE | `/api/contact-messages/{id}` | Elimina un mensaje | `204` / `404` |
+| GET | `/api/recipes` | todos | 200 lista (más nuevas primero) |
+| GET | `/api/recipes/{id}` | todos | 200 / 404 |
+| POST | `/api/recipes` | Chef, Marketing | 201 / 400 / 401 / 403 |
+| PUT | `/api/recipes/{id}` | Marketing o autor | 200 / 400 / 403 / 404 |
+| DELETE | `/api/recipes/{id}` | Marketing o autor | 204 / 403 / 404 |
+| GET | `/api/posts` | todos | 200 lista (más nuevas primero) |
+| POST / PUT / DELETE | `/api/posts[/{id}]` | solo Marketing | 201 / 200 / 204 |
+| GET | `/api/health` | todos | 200 |
+
 
 
 Tiene las mismas reglas de validación que el formulario de la app:
@@ -105,11 +115,15 @@ mvn test
 
 ## conectar la app android
 Emulador de la app apunta a `http://10.0.2.2:8080/`
-Un celular real se tiene que conectar a la misma red wifi, averiguar la ip del pc (ipconfig > dirección IPv6), cambiarla en `RemoteConfig.CONTACT_SERVICE_URL` y agregarla en `res/xml/network_security_config.xml`.
-
+Un celular real se tiene que conectar a la misma red wifi, averiguar la ip del pc (ipconfig > dirección IPv6), cambiarla en `RemoteConfig.CONTACT_SERVICE_URL` (MasterMartiniApp\app\src\main\java\cl\mastermartini\app\data\remote\Apis.kt)
+ y agregarla en `res/xml/network_security_config.xml` (MasterMartiniApp\app\src\main\res\xml\network_security_config.xml).
+wifi casa AP: wifi 10.242.165.191
+wifi casa FG:
+wifi iphone: 172.20.10.2
 
 ## LIMITACIONES!!!!!
 Si no está corriendo el servidor, no funcionan algunas cosas.
+De todas formas, cuando no se conecta, queda un aviso en pantalla.
 Cosas que sí:
     - Iniciar sesión en cuentas de los seeders.
     - Ver y buscar recetas, favoritos, filtros.
@@ -127,6 +141,7 @@ Cosas que no:
 Cosas que necesitan internet (no el servidor):
     - Ideas del mundo (TheMealDB) y miniaturas de YouTube.
 
-Actualmente sólo los usuarios se centralizan. Las recetas y publicaciones siguen guardadas solo en Room, en cada teléfono. Si marketing publica algo en su teléfono, otros dispositivos no lo van a ver. 
+Actualmente, tanto los usuarios como las recetas y publicaciones se centralizan. 
 
 Para que se centralice tiene que estar en el mismo wifi que el servidor, con la IP del pc configurada en la app y en network_security_config.xml
+

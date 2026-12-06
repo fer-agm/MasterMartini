@@ -13,6 +13,9 @@ interface UserDao {
     @Query("UPDATE users SET quizAnswers = :a WHERE id = :id") suspend fun saveQuiz(id: Long, a: String)
     @Query("UPDATE users SET photoPath = :p WHERE id = :id") suspend fun savePhoto(id: Long, p: String?)
     @Query("SELECT COUNT(*) FROM users") suspend fun count(): Int
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(u: UserEntity)
+    @Query("SELECT * FROM users WHERE id = :id") suspend fun byId(id: Long): UserEntity?
+    @Query("DELETE FROM users WHERE role = 'CLIENT' AND id NOT IN (:keep)") suspend fun deleteClientsNotIn(keep: List<Long>)
 }
 
 @Dao
@@ -22,6 +25,9 @@ interface RecipeDao {
     @Query("SELECT * FROM recipes WHERE id = :id") fun observe(id: Long): Flow<RecipeEntity?>
     @Query("DELETE FROM recipes WHERE id = :id") suspend fun delete(id: Long)
     @Update suspend fun update(r: RecipeEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(r: RecipeEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertAll(list: List<RecipeEntity>)
+    @Query("SELECT id FROM recipes") suspend fun ids(): List<Long>
 }
 
 @Dao
@@ -30,6 +36,9 @@ interface PostDao {
     @Query("SELECT * FROM posts ORDER BY createdAt DESC") fun observeAll(): Flow<List<PostEntity>>
     @Query("DELETE FROM posts WHERE id = :id") suspend fun delete(id: Long)
     @Update suspend fun update(p: PostEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(p: PostEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertAll(list: List<PostEntity>)
+    @Query("SELECT id FROM posts") suspend fun ids(): List<Long>
 }
 
 @Dao

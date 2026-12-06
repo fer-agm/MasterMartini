@@ -82,7 +82,7 @@ fun FeedScreen(user: UserEntity, vm: ContentViewModel, onNewPost: () -> Unit, on
             items(posts, key = { it.id }) { p ->
                 PostCard(p, canManage = role == UserRole.MARKETING,
                     onEdit = { vm.prepareEditPost(p); onEditPost(p.id) },
-                    onDelete = { vm.deletePost(p.id) }, modifier = Modifier.animateItem())
+                    onDelete = { vm.deletePost(user, p.id) }, modifier = Modifier.animateItem())
             }
         }
         if (role == UserRole.MARKETING) {
@@ -125,7 +125,7 @@ fun PostFormScreen(user: UserEntity, vm: ContentViewModel, editing: PostEntity? 
         VideoHint(f.value("videoUrl"))
         Button(onClick = {
             if (editing == null) vm.savePost(user, { buzz(ctx, haptics) }, onDone)
-            else vm.updatePost(editing, { buzz(ctx, haptics) }, onDone)
+            else vm.updatePost(user, editing, { buzz(ctx, haptics) }, onDone)
         }, Modifier.fillMaxWidth().height(56.dp)) {
             Text(if (editing == null) "Publicar" else "Guardar cambios")
         }
@@ -259,7 +259,7 @@ fun RecipeDetailScreen(id: Long, user: UserEntity, vm: ContentViewModel, onEdit:
         if (canDelete) Button(onClick = { vm.prepareEdit(r); onEdit() }, Modifier.fillMaxWidth().height(52.dp)) {
             Icon(Icons.Filled.Edit, null); Spacer(Modifier.width(8.dp)); Text("Editar receta")
         }
-        if (canDelete) OutlinedButton(onClick = { vm.deleteRecipe(r.id); onBack() }, Modifier.fillMaxWidth()) {
+        if (canDelete) OutlinedButton(onClick = { vm.deleteRecipe(user, r.id); onBack() }, Modifier.fillMaxWidth()) {
             Icon(Icons.Filled.Delete, null); Spacer(Modifier.width(8.dp)); Text("Eliminar receta")
         }
     }
@@ -284,8 +284,13 @@ fun RecipeFormScreen(user: UserEntity, vm: ContentViewModel,editing: RecipeEntit
         VideoHint(f.value("videoUrl"))
         Button(onClick = {
             if (editing == null) vm.saveRecipe(user, { buzz(ctx, haptics) }, onDone)
-            else vm.updateRecipe(editing, { buzz(ctx, haptics) }, onDone)
+            else vm.updateRecipe(user, editing, { buzz(ctx, haptics) }, onDone)
         }, Modifier.fillMaxWidth().height(56.dp)) {
             Text(if (editing == null) "Guardar receta" else "Guardar cambios")
         }    }
 }
+
+//// ───────────────────────── CURSOS ─────────────────────────
+//@Composable
+//fun CoursesScreen(vm: ContentViewModel)
+
