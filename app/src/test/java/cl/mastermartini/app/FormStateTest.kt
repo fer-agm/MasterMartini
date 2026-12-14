@@ -71,18 +71,24 @@ class FormStateTest {
         f.fillValidRegister()
         f.set("role", "CHEF")
         assertFalse(f.validateAll())
-        assertEquals("Código de acceso incorrecto", f.error("code"))
+        assertEquals("Ingresa el código de acceso", f.error("code"))
         assertNull(f.error("rut"))                         // el RUT solo se exige a clientes
-        f.set("code", "CHEF2026")
+        f.set("code", "cualquier-codigo")                  // si es el correcto lo decide el servidor
         assertTrue(f.validateAll())
     }
-    @Test fun registerMarketingAcceptsOnlyItsOwnCode() {
+    @Test fun registerMarketingAlsoNeedsACode() {
         val f = Forms.register()
         f.fillValidRegister()
         f.set("role", "MARKETING")
-        f.set("code", "CHEF2026")                          // código de otro rol
         assertFalse(f.validateAll())
-        f.set("code", "MKT2026")
+        f.set("code", "x")
+        assertTrue(f.validateAll())
+    }
+    @Test fun registerClientDoesNotNeedACode() {
+        val f = Forms.register()
+        f.fillValidRegister()
+        f.set("rut", "12.345.678-5")
+        assertNull(f.error("code"))
         assertTrue(f.validateAll())
     }
     @Test fun passwordConfirmationMustMatch() {

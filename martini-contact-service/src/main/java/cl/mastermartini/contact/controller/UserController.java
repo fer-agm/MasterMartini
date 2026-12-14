@@ -6,6 +6,8 @@ import cl.mastermartini.contact.dto.RegisterRequest;
 import cl.mastermartini.contact.dto.UserResponse;
 import cl.mastermartini.contact.model.UserAccount;
 import cl.mastermartini.contact.repository.UserAccountRepository;
+import cl.mastermartini.contact.security.AuthUser;
+import cl.mastermartini.contact.security.JwtService;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.List;
@@ -17,18 +19,26 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+/**
+ * register y login son públicos y devuelven un token JWT.
+ * El resto exige "Authorization: Bearer <token>":
+ *   GET /api/users            -> solo Marketing (contiene correo, teléfono y RUT)
+ *   PUT /api/users/{id}/quiz  -> solo el propio usuario
+ */
 @RestController
 @RequestMapping("/api/users")
 public class UserController {
     private final UserAccountRepository repository;
+    private final JwtService jwt;
     private final PasswordEncoder encoder = new BCryptPasswordEncoder();
     private final String chefCode;
     private final String marketingCode;
 
-    public UserController(UserAccountRepository repository,
+    public UserController(UserAccountRepository repository, JwtService jwt,
                           @Value("${martini.access-codes.chef}") String chefCode,
                           @Value("${martini.access-codes.marketing}") String marketingCode) {
         this.repository = repository;
+        this.jwt = jwt;
         this.chefCode = chefCode;
         this.marketingCode = marketingCode;
     }
@@ -51,7 +61,8 @@ public class UserController {
                 client && r.rut() != null ? r.rut().trim() : "",
                 client && r.businessType() != null ? r.businessType() : "",
                 client && r.businessSize() != null ? r.businessSize() : ""));
-        return ResponseEntity.created(URI.create("/api/users/" + saved.getId())).body(UserResponse.from(saved));
+        return ResponseEntity.created(URI.create("/api/users/" + saved.getId()))
+                .body(UserResponse.from(saved).withToken(jwt.issue(saved)));
     }
 
     @PostMapping("/login")
@@ -59,11 +70,13 @@ public class UserController {
         UserAccount u = repository.findByEmailIgnoreCase(r.email().trim()).orElse(null);
         if (u == null || !encoder.matches(r.password(), u.getPasswordHash()))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Correo o contraseña incorrectos");
-        return UserResponse.from(u);
+        return UserResponse.from(u).withToken(jwt.issue(u));
     }
 
     @GetMapping
-    public List<UserResponse> list(@RequestParam(required = false) String role) {
+    public List<UserResponse> list(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                   @RequestParam(required = false) String role) {
+        jwt.requireRole(authorization, AuthUser.MARKETING);
         List<UserAccount> users = (role == null)
                 ? repository.findAllByOrderByNameAsc()
                 : repository.findAllByRoleOrderByNameAsc(role);
@@ -71,7 +84,11 @@ public class UserController {
     }
 
     @PutMapping("/{id}/quiz")
-    public UserResponse saveQuiz(@PathVariable Long id, @Valid @RequestBody QuizRequest r) {
+    public UserResponse saveQuiz(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                 @PathVariable Long id, @Valid @RequestBody QuizRequest r) {
+        AuthUser caller = jwt.authenticate(authorization);
+        if (!caller.id().equals(id))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Solo puedes modificar tu propia encuesta");
         UserAccount u = repository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         u.setQuizAnswers(r.answers());

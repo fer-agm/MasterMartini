@@ -3,6 +3,7 @@ package cl.mastermartini.app
 import cl.mastermartini.app.data.remote.ContentRemoteRepository
 import cl.mastermartini.app.data.remote.PostRequestDto
 import cl.mastermartini.app.data.remote.RecipeRequestDto
+import cl.mastermartini.app.data.remote.SessionToken
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -24,18 +25,22 @@ class ContentRemoteRepositoryTest {
     @Before fun setUp() {
         server = MockWebServer().apply { start() }
         repo = ContentRemoteRepository.create(server.url("/").toString())
+        SessionToken.value = "token.de.prueba"
     }
 
-    @After fun tearDown() { server.shutdown() }
+    @After fun tearDown() {
+        SessionToken.value = null
+        server.shutdown()
+    }
 
     private fun json(body: String, code: Int = 200) =
         MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
 
     private val recipeRequest = RecipeRequestDto(
         title = "Brownie", category = "Chocolatería", description = "Un brownie húmedo",
-        ingredients = "200gr chocolate", steps = "Derretir y mezclar", videoUrl = "", authorName = "Chef Demo")
+        ingredients = "200gr chocolate", steps = "Derretir y mezclar", videoUrl = "")
 
-    @Test fun recipesAreMapped() {
+    @Test fun recipesAreMappedAndCarryTheToken() {
         server.enqueue(json("""[
             {"id":2,"title":"Masa quebrada","category":"Masas de hoja","description":"d","ingredients":"i","steps":"s",
              "videoUrl":"","authorId":1,"authorName":"Chef Demo","createdAt":1700000000000},
@@ -48,7 +53,9 @@ class ContentRemoteRepositoryTest {
         assertEquals(2L, list[0].id)
         assertEquals("Masa quebrada", list[0].title)
         assertEquals(1700000000000L, list[0].createdAt)
-        assertEquals("/api/recipes", server.takeRequest().path)
+        val req = server.takeRequest()
+        assertEquals("/api/recipes", req.path)
+        assertEquals("Bearer token.de.prueba", req.getHeader("Authorization"))
     }
 
     @Test fun postsAreMapped() {
@@ -59,34 +66,42 @@ class ContentRemoteRepositoryTest {
         assertEquals("/api/posts", server.takeRequest().path)
     }
 
-    @Test fun createRecipeSendsIdentityHeadersAndBody() {
+    @Test fun createRecipeSendsBodyWithoutAuthorOrIdentityHeaders() {
         server.enqueue(json("""{"id":9,"title":"Brownie","category":"Chocolatería","description":"d","ingredients":"i",
             "steps":"s","videoUrl":"","authorId":2,"authorName":"Chef Demo","createdAt":5}""", 201))
 
-        val created = runBlocking { repo.createRecipe(2L, "CHEF", recipeRequest) }.getOrThrow()
+        val created = runBlocking { repo.createRecipe(recipeRequest) }.getOrThrow()
 
         assertEquals(9L, created.id)
         val req = server.takeRequest()
         assertEquals("POST", req.method)
         assertEquals("/api/recipes", req.path)
-        assertEquals("2", req.getHeader("X-User-Id"))
-        assertEquals("CHEF", req.getHeader("X-User-Role"))
-        assertTrue(req.body.readUtf8().contains("\"title\":\"Brownie\""))
+        assertNull(req.getHeader("X-User-Id"))            // la identidad va en el token, no en cabeceras declaradas
+        assertNull(req.getHeader("X-User-Role"))
+        val body = req.body.readUtf8()
+        assertTrue(body.contains("\"title\":\"Brownie\""))
+        assertFalse(body.contains("authorName"))          // el autor lo define el servidor
     }
 
     @Test fun forbiddenIsReportedAsHttpException() {
         server.enqueue(json("""{"error":"Los clientes no pueden crear recetas"}""", 403))
-        val result = runBlocking { repo.createRecipe(3L, "CLIENT", recipeRequest) }
+        val result = runBlocking { repo.createRecipe(recipeRequest) }
         assertTrue(result.isFailure)
         val e = result.exceptionOrNull()
         assertTrue(e is HttpException)
         assertEquals(403, (e as HttpException).code())
     }
 
+    @Test fun expiredTokenIsReportedAs401() {
+        server.enqueue(json("""{"error":"Sesión inválida o expirada"}""", 401))
+        val e = runBlocking { repo.recipes() }.exceptionOrNull()
+        assertEquals(401, (e as HttpException).code())
+    }
+
     @Test fun updateUsesPutWithId() {
         server.enqueue(json("""{"id":4,"title":"Editado","category":"c","description":"d","ingredients":"i","steps":"s",
             "videoUrl":"","authorId":2,"authorName":"Chef Demo","createdAt":5}"""))
-        runBlocking { repo.updateRecipe(4L, 2L, "CHEF", recipeRequest) }.getOrThrow()
+        runBlocking { repo.updateRecipe(4L, recipeRequest) }.getOrThrow()
         val req = server.takeRequest()
         assertEquals("PUT", req.method)
         assertEquals("/api/recipes/4", req.path)
@@ -94,17 +109,16 @@ class ContentRemoteRepositoryTest {
 
     @Test fun deleteWorksWithEmpty204Response() {
         server.enqueue(MockResponse().setResponseCode(204))
-        val result = runBlocking { repo.deleteRecipe(4L, 2L, "CHEF") }
+        val result = runBlocking { repo.deleteRecipe(4L) }
         assertTrue(result.isSuccess)
         val req = server.takeRequest()
         assertEquals("DELETE", req.method)
         assertEquals("/api/recipes/4", req.path)
-        assertEquals("CHEF", req.getHeader("X-User-Role"))
     }
 
     @Test fun deleteOfMissingRecipeIs404() {
         server.enqueue(json("""{"error":"Receta no encontrada"}""", 404))
-        val e = runBlocking { repo.deleteRecipe(99L, 2L, "CHEF") }.exceptionOrNull()
+        val e = runBlocking { repo.deleteRecipe(99L) }.exceptionOrNull()
         assertTrue(e is HttpException)
         assertEquals(404, (e as HttpException).code())
     }
@@ -113,9 +127,9 @@ class ContentRemoteRepositoryTest {
         server.enqueue(json("""{"id":3,"title":"Hola","body":"Mensaje de prueba","videoUrl":"","authorName":"Marketing Demo","createdAt":1}""", 201))
         server.enqueue(MockResponse().setResponseCode(204))
 
-        val created = runBlocking { repo.createPost(5L, "MARKETING", PostRequestDto("Hola", "Mensaje de prueba", "", "Marketing Demo")) }.getOrThrow()
+        val created = runBlocking { repo.createPost(PostRequestDto("Hola", "Mensaje de prueba", "")) }.getOrThrow()
         assertEquals(3L, created.id)
-        assertTrue(runBlocking { repo.deletePost(3L, 5L, "MARKETING") }.isSuccess)
+        assertTrue(runBlocking { repo.deletePost(3L) }.isSuccess)
 
         assertEquals("/api/posts", server.takeRequest().path)
         assertEquals("/api/posts/3", server.takeRequest().path)

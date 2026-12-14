@@ -5,10 +5,13 @@ import android.content.Context
 import cl.mastermartini.app.data.AppDatabase
 import cl.mastermartini.app.data.Repository
 import cl.mastermartini.app.data.SettingsStore
+import cl.mastermartini.app.data.remote.SessionToken
 import cl.mastermartini.app.viewmodel.Remote
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 class AppContainer(ctx: Context) {
     val db = AppDatabase.build(ctx)
@@ -22,6 +25,8 @@ class MartiniApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // Se lee el token guardado antes de que arranque la primera sincronización (lectura mínima y única)
+        SessionToken.value = runBlocking { container.settings.prefs.first().token }
         CoroutineScope(Dispatchers.IO).launch { container.repo.seedIfEmpty() }
     }
 }

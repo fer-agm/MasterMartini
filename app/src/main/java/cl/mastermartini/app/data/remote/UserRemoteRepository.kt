@@ -1,8 +1,6 @@
 package cl.mastermartini.app.data.remote
 
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
-import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 
@@ -25,9 +23,7 @@ class UserRemoteRepository(private val api: UserApi) {
 
     companion object {
         fun create(baseUrl: String = RemoteConfig.CONTACT_SERVICE_URL): UserRemoteRepository {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).build()
-            val retrofit = Retrofit.Builder().baseUrl(baseUrl).client(client)
+            val retrofit = Retrofit.Builder().baseUrl(baseUrl).client(Http.client)
                 .addConverterFactory(GsonConverterFactory.create()).build()
             return UserRemoteRepository(retrofit.create(UserApi::class.java))
         }

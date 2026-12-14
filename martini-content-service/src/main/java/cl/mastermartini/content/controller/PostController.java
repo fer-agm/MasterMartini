@@ -5,6 +5,7 @@ import cl.mastermartini.content.dto.PostResponse;
 import cl.mastermartini.content.model.Post;
 import cl.mastermartini.content.repository.PostRepository;
 import cl.mastermartini.content.security.AccessPolicy;
+import cl.mastermartini.content.security.Actor;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.List;
@@ -21,7 +22,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Feed de inicio: publicaciones de Marketing visibles para todos los usuarios. */
+/** Feed de inicio: lo administra solo Marketing; lo ven todos los usuarios con sesión iniciada. */
 @RestController
 @RequestMapping("/api/posts")
 public class PostController {
@@ -34,22 +35,25 @@ public class PostController {
     }
 
     @GetMapping
-    public List<PostResponse> list() {
+    public List<PostResponse> list(@RequestHeader(value = "Authorization", required = false) String authorization) {
+        policy.actor(authorization);
         return repository.findAllByOrderByCreatedAtDesc().stream().map(PostResponse::from).toList();
     }
 
     @GetMapping("/{id}")
-    public PostResponse get(@PathVariable Long id) {
+    public PostResponse get(@RequestHeader(value = "Authorization", required = false) String authorization,
+                            @PathVariable Long id) {
+        policy.actor(authorization);
         return PostResponse.from(find(id));
     }
 
     @PostMapping
     public ResponseEntity<PostResponse> create(
-            @RequestHeader(value = "X-User-Id", required = false) Long userId,
-            @RequestHeader(value = "X-User-Role", required = false) String role,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
             @Valid @RequestBody PostRequest r) {
-        policy.requireMarketing(policy.actor(userId, role));
-        String author = (r.authorName() == null || r.authorName().isBlank()) ? "Marketing" : r.authorName().trim();
+        Actor actor = policy.actor(authorization);
+        policy.requireMarketing(actor);
+        String author = (actor.name() == null || actor.name().isBlank()) ? "Marketing" : actor.name();
         Post saved = repository.save(new Post(r.title().trim(), r.body().trim(), orEmpty(r.videoUrl()), author,
                 System.currentTimeMillis()));
         return ResponseEntity.created(URI.create("/api/posts/" + saved.getId())).body(PostResponse.from(saved));
@@ -57,11 +61,9 @@ public class PostController {
 
     @PutMapping("/{id}")
     public PostResponse update(
-            @PathVariable Long id,
-            @RequestHeader(value = "X-User-Id", required = false) Long userId,
-            @RequestHeader(value = "X-User-Role", required = false) String role,
-            @Valid @RequestBody PostRequest r) {
-        policy.requireMarketing(policy.actor(userId, role));
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id, @Valid @RequestBody PostRequest r) {
+        policy.requireMarketing(policy.actor(authorization));
         Post post = find(id);
         post.update(r.title().trim(), r.body().trim(), orEmpty(r.videoUrl()));
         return PostResponse.from(repository.save(post));
@@ -69,10 +71,9 @@ public class PostController {
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(
-            @PathVariable Long id,
-            @RequestHeader(value = "X-User-Id", required = false) Long userId,
-            @RequestHeader(value = "X-User-Role", required = false) String role) {
-        policy.requireMarketing(policy.actor(userId, role));
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id) {
+        policy.requireMarketing(policy.actor(authorization));
         repository.delete(find(id));
         return ResponseEntity.noContent().build();
     }

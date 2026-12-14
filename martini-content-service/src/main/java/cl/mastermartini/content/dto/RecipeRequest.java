@@ -15,5 +15,4 @@ public record RecipeRequest(
         @Size(min = 5, max = 4000, message = "Los ingredientes deben tener entre 5 y 4000 caracteres") String ingredients,
         @NotBlank(message = "Los pasos son obligatorios")
         @Size(min = 10, max = 8000, message = "Los pasos deben tener entre 10 y 8000 caracteres") String steps,
-        @Size(max = 300, message = "El enlace admite hasta 300 caracteres") String videoUrl,
-        @Size(max = 80, message = "El nombre del autor admite hasta 80 caracteres") String authorName) { }
+        @Size(max = 300, message = "El enlace admite hasta 300 caracteres") String videoUrl) { }

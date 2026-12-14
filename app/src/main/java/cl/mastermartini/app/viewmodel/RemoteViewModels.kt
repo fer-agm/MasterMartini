@@ -7,7 +7,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import cl.mastermartini.app.data.remote.ContactMessage
 import cl.mastermartini.app.data.remote.ContentRemoteRepository
-import cl.mastermartini.app.data.remote.DessertIdea
 import cl.mastermartini.app.data.remote.RemoteRepository
 import cl.mastermartini.app.data.remote.UserRemoteRepository
 import java.io.IOException
@@ -35,24 +34,6 @@ internal fun Throwable.friendlyMessage(): String = when (this) {
     is HttpException -> "El servidor respondió con un error (${code()})."
     is IOException -> "Sin conexión con el servidor. Revisa tu internet o que el servicio esté encendido."
     else -> "No se pudo completar la operación."
-}
-
-/** Pantalla "Ideas del mundo": consume la API externa TheMealDB. */
-class IdeasViewModel(private val repo: RemoteRepository = Remote.repo) : ViewModel() {
-    private val _state = MutableStateFlow<UiState<List<DessertIdea>>>(UiState.Loading)
-    val state: StateFlow<UiState<List<DessertIdea>>> = _state.asStateFlow()
-
-    init { load() }
-
-    fun load() {
-        _state.value = UiState.Loading
-        viewModelScope.launch {
-            repo.dessertIdeas().fold(
-                onSuccess = { _state.value = UiState.Success(it) },
-                onFailure = { _state.value = UiState.Error(it.friendlyMessage()) }
-            )
-        }
-    }
 }
 
 /** Formulario de contacto + bandeja de mensajes (Marketing): consume el microservicio Spring Boot. */

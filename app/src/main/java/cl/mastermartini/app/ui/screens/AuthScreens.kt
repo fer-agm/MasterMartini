@@ -61,7 +61,12 @@ fun LoginScreen(vm: AuthViewModel, onRegister: () -> Unit) {
             f.error("password"), false, Icons.Filled.Lock, password = true, imeAction = ImeAction.Done)
 
         AnimatedVisibility(vm.error != null) {
-            Text(vm.error.orEmpty(), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(vm.error.orEmpty(), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
+                if (vm.canRetry) TextButton(onClick = { vm.login { buzz(ctx, haptics) } }, enabled = !vm.loading) {
+                    Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(8.dp)); Text("Reintentar")
+                }
+            }
         }
 
         Button(
@@ -80,8 +85,7 @@ fun LoginScreen(vm: AuthViewModel, onRegister: () -> Unit) {
                 Text("Cliente: cliente@demo.cl / Cliente123")
                 Text("Chef: chef@demo.cl / Chef1234")
                 Text("Marketing: mkt@demo.cl / Mkt12345")
-                Text("Código de acceso interno CHEF2026 / MKT2026")
-
+                Text("Para registrarte como Chef o Marketing, pide el código de acceso a Master Martini.")
             }
         }
     }
@@ -140,7 +144,12 @@ fun RegisterScreen(vm: AuthViewModel, onBack: () -> Unit) {
                 f.error("confirm"), f.isValid("confirm"), Icons.Filled.Lock, password = true, imeAction = ImeAction.Done)
 
             AnimatedVisibility(vm.error != null) {
-                Text(vm.error.orEmpty(), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(vm.error.orEmpty(), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
+                    if (vm.canRetry) TextButton(onClick = { vm.register { buzz(ctx, haptics) } }, enabled = !vm.loading) {
+                        Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(8.dp)); Text("Reintentar")
+                    }
+                }
             }
             Button(
                 onClick = { vm.register { buzz(ctx, haptics) } },

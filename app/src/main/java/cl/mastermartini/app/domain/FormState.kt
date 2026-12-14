@@ -90,9 +90,9 @@ object Forms {
                     }
                 }
             },
+            // El código correcto lo valida el servidor (la app ya no lo trae dentro del APK)
             "code" to { m ->
-                val expected = when (m["role"]) { "CHEF" -> AccessCodes.CHEF; "MARKETING" -> AccessCodes.MARKETING; else -> null }
-                if (expected == null || m["code"] == expected) null else "Código de acceso incorrecto"
+                if (m["role"] == "CLIENT" || m["code"].orEmpty().isNotBlank()) null else "Ingresa el código de acceso"
             },
             "password" to { m -> Validators.passwordError(m["password"].orEmpty()) },
             "confirm" to { m -> if (m["confirm"] != m["password"]) "Las contraseñas no coinciden" else null }

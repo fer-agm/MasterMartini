@@ -1,6 +1,7 @@
 package cl.mastermartini.app
 
 import cl.mastermartini.app.data.remote.RemoteRepository
+import cl.mastermartini.app.data.remote.SessionToken
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -13,7 +14,7 @@ import retrofit2.HttpException
 
 /**
  * Prueba la capa de red SIN internet: un servidor falso (MockWebServer) responde
- * como lo harían TheMealDB y el microservicio Spring Boot.
+ * como lo haría el microservicio Spring Boot (martini-contact-service).
  */
 class RemoteRepositoryTest {
     private lateinit var server: MockWebServer
@@ -21,62 +22,18 @@ class RemoteRepositoryTest {
 
     @Before fun setUp() {
         server = MockWebServer().apply { start() }
-        val base = server.url("/").toString()
-        repo = RemoteRepository.create(dessertBaseUrl = base, contactBaseUrl = base)
+        repo = RemoteRepository.create(contactBaseUrl = server.url("/").toString())
+        SessionToken.value = null
     }
 
-    @After fun tearDown() { server.shutdown() }
+    @After fun tearDown() {
+        SessionToken.value = null
+        server.shutdown()
+    }
 
     private fun json(body: String, code: Int = 200) =
         MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
 
-    // ---------- API externa (TheMealDB) ----------
-    @Test fun dessertIdeasMapsMeals() {
-        server.enqueue(json("""{"meals":[
-            {"strMeal":"Apple Frangipan Tart","strMealThumb":"https://img/a.jpg","idMeal":"52768"},
-            {"strMeal":"Banana Pancakes","strMealThumb":"https://img/b.jpg","idMeal":"52855"}]}"""))
-        val result = runBlocking { repo.dessertIdeas() }
-
-        assertTrue(result.isSuccess)
-        val ideas = result.getOrThrow()
-        assertEquals(2, ideas.size)
-        assertEquals("Apple Frangipan Tart", ideas[0].title)
-        assertEquals("52768", ideas[0].id)
-        assertEquals("https://www.themealdb.com/meal/52768", ideas[0].pageUrl)
-        assertEquals("/api/json/v1/1/filter.php?c=Dessert", server.takeRequest().path)
-    }
-
-    @Test fun dessertIdeasWithNullMealsIsEmptyList() {
-        server.enqueue(json("""{"meals":null}"""))
-        assertTrue(runBlocking { repo.dessertIdeas() }.getOrThrow().isEmpty())
-    }
-
-    @Test fun dessertIdeasSkipsIncompleteItems() {
-        server.enqueue(json("""{"meals":[
-            {"strMealThumb":"https://img/x.jpg","idMeal":"1"},
-            {"strMeal":"Brownie","strMealThumb":"https://img/y.jpg","idMeal":"2"}]}"""))
-        val ideas = runBlocking { repo.dessertIdeas() }.getOrThrow()
-        assertEquals(1, ideas.size)
-        assertEquals("Brownie", ideas[0].title)
-    }
-
-    @Test fun dessertIdeasHttpErrorBecomesFailure() {
-        server.enqueue(json("{}", code = 500))
-        val result = runBlocking { repo.dessertIdeas() }
-        assertTrue(result.isFailure)
-        val error = result.exceptionOrNull()
-        assertTrue(error is HttpException)
-        assertEquals(500, (error as HttpException).code())
-    }
-
-    @Test fun dessertIdeasWithoutServerBecomesIoFailure() {
-        val offline = RemoteRepository.create(dessertBaseUrl = "http://localhost:1/", contactBaseUrl = "http://localhost:1/")
-        val result = runBlocking { offline.dessertIdeas() }
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull() is IOException)
-    }
-
-    // ---------- Microservicio Spring Boot ----------
     @Test fun sendContactMessagePostsJsonAndParsesReply() {
         server.enqueue(json(
             """{"id":7,"name":"Ana Pérez","email":"ana@correo.cl","message":"Quiero cotizar harina","createdAt":"2026-11-27T15:04:05Z"}""",
@@ -114,5 +71,41 @@ class RemoteRepositoryTest {
         val request = server.takeRequest()
         assertEquals("GET", request.method)
         assertEquals("/api/contact-messages", request.path)
+    }
+
+    @Test fun inboxIsForbiddenForNonMarketingUsers() {
+        server.enqueue(json("""{"error":"No tienes permiso para esta acción"}""", code = 403))
+        val result = runBlocking { repo.contactMessages() }
+        assertTrue(result.isFailure)
+        assertEquals(403, (result.exceptionOrNull() as HttpException).code())
+    }
+
+    @Test fun serverDownBecomesIoFailure() {
+        val offline = RemoteRepository.create(contactBaseUrl = "http://localhost:1/")
+        val result = runBlocking { offline.contactMessages() }
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is IOException)
+    }
+
+    // ---------- Token de sesión (JWT) ----------
+    @Test fun sessionTokenIsSentAsBearerHeader() {
+        SessionToken.value = "abc.def.ghi"
+        server.enqueue(json("[]"))
+        runBlocking { repo.contactMessages() }
+        assertEquals("Bearer abc.def.ghi", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test fun noTokenMeansNoAuthorizationHeader() {
+        SessionToken.value = null
+        server.enqueue(json("[]"))
+        runBlocking { repo.contactMessages() }
+        assertNull(server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test fun unauthorizedIsReportedAs401() {
+        SessionToken.value = "vencido"
+        server.enqueue(json("""{"error":"Sesión inválida o expirada"}""", code = 401))
+        val result = runBlocking { repo.contactMessages() }
+        assertEquals(401, (result.exceptionOrNull() as HttpException).code())
     }
 }

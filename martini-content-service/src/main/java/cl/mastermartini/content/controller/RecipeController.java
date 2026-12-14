@@ -5,6 +5,7 @@ import cl.mastermartini.content.dto.RecipeResponse;
 import cl.mastermartini.content.model.Recipe;
 import cl.mastermartini.content.repository.RecipeRepository;
 import cl.mastermartini.content.security.AccessPolicy;
+import cl.mastermartini.content.security.Actor;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.List;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+/** Todas las rutas exigen "Authorization: Bearer <token>" (el que entrega el login). */
 @RestController
 @RequestMapping("/api/recipes")
 public class RecipeController {
@@ -32,25 +34,27 @@ public class RecipeController {
         this.policy = policy;
     }
 
-    /** Todas las recetas, las más nuevas primero. Lectura libre (la app la consulta cada pocos segundos). */
+    /** Todas las recetas, las más nuevas primero (la app la consulta cada pocos segundos). */
     @GetMapping
-    public List<RecipeResponse> list() {
+    public List<RecipeResponse> list(@RequestHeader(value = "Authorization", required = false) String authorization) {
+        policy.actor(authorization);
         return repository.findAllByOrderByCreatedAtDesc().stream().map(RecipeResponse::from).toList();
     }
 
     @GetMapping("/{id}")
-    public RecipeResponse get(@PathVariable Long id) {
+    public RecipeResponse get(@RequestHeader(value = "Authorization", required = false) String authorization,
+                              @PathVariable Long id) {
+        policy.actor(authorization);
         return RecipeResponse.from(find(id));
     }
 
     @PostMapping
     public ResponseEntity<RecipeResponse> create(
-            @RequestHeader(value = "X-User-Id", required = false) Long userId,
-            @RequestHeader(value = "X-User-Role", required = false) String role,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
             @Valid @RequestBody RecipeRequest r) {
-        AccessPolicy.Actor actor = policy.actor(userId, role);
+        Actor actor = policy.actor(authorization);
         policy.requireCanCreateRecipe(actor);
-        String author = (r.authorName() == null || r.authorName().isBlank()) ? "Anónimo" : r.authorName().trim();
+        String author = (actor.name() == null || actor.name().isBlank()) ? "Anónimo" : actor.name();
         Recipe saved = repository.save(new Recipe(
                 r.title().trim(), r.category().trim(), r.description().trim(), r.ingredients().trim(), r.steps().trim(),
                 orEmpty(r.videoUrl()), actor.id(), author, System.currentTimeMillis()));
@@ -59,11 +63,9 @@ public class RecipeController {
 
     @PutMapping("/{id}")
     public RecipeResponse update(
-            @PathVariable Long id,
-            @RequestHeader(value = "X-User-Id", required = false) Long userId,
-            @RequestHeader(value = "X-User-Role", required = false) String role,
-            @Valid @RequestBody RecipeRequest r) {
-        AccessPolicy.Actor actor = policy.actor(userId, role);
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id, @Valid @RequestBody RecipeRequest r) {
+        Actor actor = policy.actor(authorization);
         Recipe recipe = find(id);
         policy.requireCanManageRecipe(actor, recipe.getAuthorId());
         // Se conservan id, autor y fecha de creación
@@ -74,10 +76,9 @@ public class RecipeController {
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(
-            @PathVariable Long id,
-            @RequestHeader(value = "X-User-Id", required = false) Long userId,
-            @RequestHeader(value = "X-User-Role", required = false) String role) {
-        AccessPolicy.Actor actor = policy.actor(userId, role);
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id) {
+        Actor actor = policy.actor(authorization);
         Recipe recipe = find(id);
         policy.requireCanManageRecipe(actor, recipe.getAuthorId());
         repository.delete(recipe);

@@ -6,19 +6,23 @@ import cl.mastermartini.app.data.remote.PostDto
 import cl.mastermartini.app.data.remote.PostRequestDto
 import cl.mastermartini.app.data.remote.RecipeDto
 import cl.mastermartini.app.data.remote.RecipeRequestDto
+import cl.mastermartini.app.data.remote.SessionToken
 import cl.mastermartini.app.data.remote.UserDto
 import cl.mastermartini.app.data.remote.UserRemoteRepository
 import java.io.IOException
-import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 
 sealed interface AuthResult {
-    data class Ok(val user: UserEntity) : AuthResult
-    data class Failed(val message: String) : AuthResult
+    /** [token] es el JWT del servidor; null si se entró sin conexión con una cuenta ya guardada en el teléfono. */
+    data class Ok(val user: UserEntity, val token: String?) : AuthResult
+    /** [retryable]: el fallo fue de conexión, así que tiene sentido ofrecer "Reintentar". */
+    data class Failed(val message: String, val retryable: Boolean = false) : AuthResult
 }
 
 /** Resultado de crear/editar/borrar una receta o publicación en el servidor. */
@@ -26,6 +30,9 @@ sealed interface Outcome {
     data object Done : Outcome
     data class Failed(val message: String) : Outcome
 }
+
+private const val NO_CONNECTION =
+    "No hay conexión con el servidor. Revisa tu WiFi y que el servicio de Master Martini esté encendido."
 
 /**
  * Usuarios -> martini-contact-service. Recetas y publicaciones -> martini-content-service.
@@ -40,44 +47,48 @@ class Repository(
     /** Evita que una sincronización y una escritura se pisen (p. ej. que reaparezca algo recién borrado). */
     private val contentLock = Mutex()
 
-    private fun hash(email: String, pass: String): String =
-        MessageDigest.getInstance("SHA-256").digest("mm|${email.lowercase()}|$pass".toByteArray())
-            .joinToString("") { "%02x".format(it) }
+    /** PBKDF2 es lento a propósito: se calcula fuera del hilo principal. */
+    private suspend fun localHash(pass: String): String = withContext(Dispatchers.Default) { PasswordHasher.hash(pass) }
 
     // ───────────────────────── USUARIOS ─────────────────────────
 
     suspend fun login(email: String, pass: String): AuthResult {
         val mail = email.trim().lowercase()
         return remote.login(mail, pass).fold(
-            onSuccess = { AuthResult.Ok(cacheUser(it, hash(mail, pass))) },
+            onSuccess = { dto -> AuthResult.Ok(cacheUser(dto, localHash(pass)), dto.token) },
             onFailure = { e ->
                 when {
                     e is HttpException && e.code() == 401 -> AuthResult.Failed("Correo o contraseña incorrectos")
                     e is IOException -> localLogin(mail, pass)
-                    else -> AuthResult.Failed("No se pudo iniciar sesión. Intenta de nuevo.")
+                    else -> AuthResult.Failed("No se pudo iniciar sesión. Intenta de nuevo.", retryable = true)
                 }
             })
     }
 
+    /** Sin conexión solo entran cuentas que ya iniciaron sesión en este teléfono (queda sin token: modo solo lectura). */
     private suspend fun localLogin(email: String, pass: String): AuthResult {
         val u = db.users().byEmail(email)
-        return if (u != null && u.passwordHash == hash(u.email, pass)) AuthResult.Ok(u)
-        else AuthResult.Failed("Sin conexión con el servidor. Revisa tu internet o que el servicio esté encendido.")
+        val matches = u != null && withContext(Dispatchers.Default) {
+            PasswordHasher.verify(pass, u.passwordHash) || PasswordHasher.matchesLegacy(u.email, pass, u.passwordHash)
+        }
+        if (u == null || !matches) return AuthResult.Failed(NO_CONNECTION, retryable = true)
+        if (PasswordHasher.isLegacy(u.passwordHash)) db.users().upsert(u.copy(passwordHash = localHash(pass)))   // migra a PBKDF2 con sal
+        return AuthResult.Ok(u, null)
     }
 
     suspend fun register(u: UserEntity, plainPassword: String, accessCode: String): AuthResult {
         val email = u.email.trim().lowercase()
         return remote.register(u.name, email, plainPassword, u.role, u.phone, u.rut, u.businessType, u.businessSize, accessCode)
             .fold(
-                onSuccess = { AuthResult.Ok(cacheUser(it, hash(email, plainPassword))) },
+                onSuccess = { dto -> AuthResult.Ok(cacheUser(dto, localHash(plainPassword)), dto.token) },
                 onFailure = { e ->
-                    AuthResult.Failed(when {
-                        e is HttpException && e.code() == 409 -> "Ese correo ya está registrado"
-                        e is HttpException && e.code() == 403 -> "Código de acceso incorrecto"
-                        e is HttpException && e.code() == 400 -> "Revisa los datos ingresados"
-                        e is IOException -> "Sin conexión con el servidor. No se puede crear la cuenta sin conexión."
-                        else -> "No se pudo crear la cuenta. Intenta de nuevo."
-                    })
+                    when {
+                        e is HttpException && e.code() == 409 -> AuthResult.Failed("Ese correo ya está registrado")
+                        e is HttpException && e.code() == 403 -> AuthResult.Failed("Código de acceso incorrecto")
+                        e is HttpException && e.code() == 400 -> AuthResult.Failed("Revisa los datos ingresados")
+                        e is IOException -> AuthResult.Failed(NO_CONNECTION, retryable = true)
+                        else -> AuthResult.Failed("No se pudo crear la cuenta. Intenta de nuevo.", retryable = true)
+                    }
                 })
     }
 
@@ -128,20 +139,25 @@ class Repository(
     /**
      * Deja Room igual al servidor: inserta/actualiza lo que llegó y borra lo que ya no existe
      * (eliminado desde otro dispositivo). Si el servidor no responde, Room queda como estaba.
+     * Sin token (sesión abierta sin conexión) no se consulta: hay que iniciar sesión de nuevo.
      */
     suspend fun syncContent(): Result<Unit> = contentLock.withLock {
-        val recipes = content.recipes()
-        val posts = content.posts()
-        val failure = recipes.exceptionOrNull() ?: posts.exceptionOrNull()
-        if (failure != null) Result.failure<Unit>(failure)
-        else try {
-            db.withTransaction {
-                applyRecipes(recipes.getOrThrow())
-                applyPosts(posts.getOrThrow())
+        if (SessionToken.value.isNullOrBlank()) {
+            Result.failure<Unit>(IOException("Sesión sin conexión con el servidor"))
+        } else {
+            val recipes = content.recipes()
+            val posts = content.posts()
+            val failure = recipes.exceptionOrNull() ?: posts.exceptionOrNull()
+            if (failure != null) Result.failure<Unit>(failure)
+            else try {
+                db.withTransaction {
+                    applyRecipes(recipes.getOrThrow())
+                    applyPosts(posts.getOrThrow())
+                }
+                Result.success(Unit)
+            } catch (e: Exception) {
+                Result.failure<Unit>(e)
             }
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Result.failure<Unit>(e)
         }
     }
 
@@ -164,20 +180,22 @@ class Repository(
         db.recipes().delete(id)
     }
 
-    suspend fun addRecipe(user: UserEntity, r: RecipeEntity): Outcome = contentLock.withLock {
-        content.createRecipe(user.id, user.role, r.toRequest()).fold(
+    // Las escrituras no llevan al usuario: el servidor lo identifica por el token (y de ahí saca el autor y el rol).
+
+    suspend fun addRecipe(r: RecipeEntity): Outcome = contentLock.withLock {
+        content.createRecipe(r.toRequest()).fold(
             onSuccess = { dto -> dto.toEntity()?.let { db.recipes().upsert(it) }; Outcome.Done },
             onFailure = { Outcome.Failed(it.writeError("guardar la receta")) })
     }
 
-    suspend fun updateRecipe(user: UserEntity, r: RecipeEntity): Outcome = contentLock.withLock {
-        content.updateRecipe(r.id, user.id, user.role, r.toRequest()).fold(
+    suspend fun updateRecipe(r: RecipeEntity): Outcome = contentLock.withLock {
+        content.updateRecipe(r.id, r.toRequest()).fold(
             onSuccess = { dto -> dto.toEntity()?.let { db.recipes().upsert(it) }; Outcome.Done },
             onFailure = { Outcome.Failed(it.writeError("guardar los cambios")) })
     }
 
-    suspend fun deleteRecipe(user: UserEntity, id: Long): Outcome = contentLock.withLock {
-        content.deleteRecipe(id, user.id, user.role).fold(
+    suspend fun deleteRecipe(id: Long): Outcome = contentLock.withLock {
+        content.deleteRecipe(id).fold(
             onSuccess = { removeRecipeLocally(id); Outcome.Done },
             onFailure = { e ->
                 // 404 = ya la borró otro dispositivo: el resultado que se quería ya se cumplió
@@ -186,20 +204,20 @@ class Repository(
             })
     }
 
-    suspend fun addPost(user: UserEntity, p: PostEntity): Outcome = contentLock.withLock {
-        content.createPost(user.id, user.role, p.toRequest()).fold(
+    suspend fun addPost(p: PostEntity): Outcome = contentLock.withLock {
+        content.createPost(p.toRequest()).fold(
             onSuccess = { dto -> dto.toEntity()?.let { db.posts().upsert(it) }; Outcome.Done },
             onFailure = { Outcome.Failed(it.writeError("publicar")) })
     }
 
-    suspend fun updatePost(user: UserEntity, p: PostEntity): Outcome = contentLock.withLock {
-        content.updatePost(p.id, user.id, user.role, p.toRequest()).fold(
+    suspend fun updatePost(p: PostEntity): Outcome = contentLock.withLock {
+        content.updatePost(p.id, p.toRequest()).fold(
             onSuccess = { dto -> dto.toEntity()?.let { db.posts().upsert(it) }; Outcome.Done },
             onFailure = { Outcome.Failed(it.writeError("guardar los cambios")) })
     }
 
-    suspend fun deletePost(user: UserEntity, id: Long): Outcome = contentLock.withLock {
-        content.deletePost(id, user.id, user.role).fold(
+    suspend fun deletePost(id: Long): Outcome = contentLock.withLock {
+        content.deletePost(id).fold(
             onSuccess = { db.posts().delete(id); Outcome.Done },
             onFailure = { e ->
                 if (e is HttpException && e.code() == 404) { db.posts().delete(id); Outcome.Done }
@@ -208,19 +226,19 @@ class Repository(
     }
 
     private fun Throwable.writeError(what: String): String = when {
+        this is HttpException && code() == 401 -> "Tu sesión expiró o se abrió sin conexión. Cierra sesión y vuelve a entrar para $what."
         this is HttpException && code() == 403 -> "No tienes permiso para $what."
         this is HttpException && code() == 404 -> "Ya no existe en el servidor (otro dispositivo pudo haberlo eliminado)."
-        this is HttpException && (code() == 400 || code() == 401) -> "No se pudo $what: datos o sesión no válidos."
+        this is HttpException && code() == 400 -> "Los datos no son válidos. Revísalos e intenta de nuevo."
         this is IOException -> "Sin conexión con el servidor. No se pudo $what."
         else -> "No se pudo $what. Intenta de nuevo."
     }
 
     private fun RecipeEntity.toRequest() = RecipeRequestDto(
         title = title, category = category, description = description, ingredients = ingredients,
-        steps = steps, videoUrl = videoUrl, authorName = authorName)
+        steps = steps, videoUrl = videoUrl)
 
-    private fun PostEntity.toRequest() = PostRequestDto(
-        title = title, body = body, videoUrl = videoUrl, authorName = authorName)
+    private fun PostEntity.toRequest() = PostRequestDto(title = title, body = body, videoUrl = videoUrl)
 
     private fun RecipeDto.toEntity(): RecipeEntity? {
         val recipeId = this.id ?: return null
@@ -253,7 +271,7 @@ class Repository(
         if (db.users().count() > 0) return
         fun u(name: String, email: String, pass: String, role: String, phone: String,
               rut: String = "", bt: String = "", bs: String = "", quiz: String = "") =
-            UserEntity(name = name, email = email, passwordHash = hash(email, pass), role = role,
+            UserEntity(name = name, email = email, passwordHash = PasswordHasher.hash(pass), role = role,
                 phone = phone, rut = rut, businessType = bt, businessSize = bs, quizAnswers = quiz)
 
         val chefId = db.users().insert(u("Chef Demo", "chef@demo.cl", "Chef1234", "CHEF", "+56 9 1111 1111"))

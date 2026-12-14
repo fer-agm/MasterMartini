@@ -93,11 +93,8 @@ private fun PollWhileStarted(intervalMs: Long, action: suspend () -> Unit) {
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
-/* Elegir entre construcción y croissant para el módulo de recetas!! */
 private val tabs = listOf(
     Tab("feed", "Inicio", Icons.Filled.Home),
-//    Tab("courses","Cursos", Icons.Filled.BakeryDining),
-//    Tab("courses","Cursos", Icons.Filled.Construction),
     Tab("recipes", "Recetas", Icons.Filled.RestaurantMenu),
     Tab("profile", "Perfil", Icons.Filled.Person),
     Tab("accessibility", "Accesibilidad", Icons.Filled.Accessibility)
@@ -109,10 +106,9 @@ private fun titleFor(route: String?) = when {
     route.startsWith("recipe_edit/") -> "Editar receta"
     route.startsWith("post_edit/") -> "Editar publicación"
     else -> when (route) {
-        "feed" -> "Master Martini";"ideas"->"Ideas del mundo";"messages"->"Mensajes recibidos" ; "recipes" -> "Recetas"; "profile" -> "Mi perfil"
+        "feed" -> "Master Martini"; "messages" -> "Mensajes recibidos"; "recipes" -> "Recetas"; "profile" -> "Mi perfil"
         "accessibility" -> "Accesibilidad"; "recipe_form" -> "Nueva receta"; "post_form" -> "Nueva publicación"
         "quiz" -> "Encuesta de intereses"; "contact" -> "Contacto"; "dashboard" -> "Panel de segmentación"
-        //"courses" -> "Cursos"
         else -> ""
     }
 }
@@ -153,6 +149,11 @@ private fun MainNav(user: UserEntity, auth: AuthViewModel, settings: SettingsVie
     // Recetas y feed: se actualizan solos desde el servidor en todos los dispositivos
     PollWhileStarted(SYNC_INTERVAL_MS) { content.sync() }
 
+    // El servidor rechazó el token (venció): se cierra la sesión y el login explica por qué
+    LaunchedEffect(content.unauthorized) {
+        if (content.unauthorized) { content.clearUnauthorized(); auth.expireSession() }
+    }
+
     // Errores al guardar/eliminar contra el servidor
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(content.notice) {
@@ -168,9 +169,6 @@ private fun MainNav(user: UserEntity, auth: AuthViewModel, settings: SettingsVie
                     if (!isTab) IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") }
                 },
                 actions = {
-                    if (route == "recipes") IconButton(onClick = { nav.navigate("ideas") }) {
-                        Icon(Icons.Filled.Lightbulb, "Ideas de postres del mundo")
-                    }
                     if (user.role == "MARKETING" && route != "messages") IconButton(onClick = { nav.navigate("messages") }) {
                         Icon(Icons.Filled.Inbox, "Mensajes de contacto recibidos")
                     }
@@ -209,7 +207,6 @@ private fun MainNav(user: UserEntity, auth: AuthViewModel, settings: SettingsVie
                 val posts by content.posts.collectAsState()
                 posts.firstOrNull { it.id == id }?.let { PostFormScreen(user, content, editing = it) { nav.popBackStack() } }
             }
-            composable("ideas") { IdeasScreen() }
             composable("messages") { MessagesScreen() }
             composable("recipes") { RecipesScreen(user, content, onOpen = { nav.navigate("recipe/$it") }, onNew = { content.recipeForm.reset(); nav.navigate("recipe_form") }) }
             composable("recipe/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
@@ -230,14 +227,11 @@ private fun MainNav(user: UserEntity, auth: AuthViewModel, settings: SettingsVie
             }
             composable("quiz") { QuizScreen(user, profile) { nav.popBackStack() } }
             composable("accessibility") { AccessibilityScreen(prefs, settings) }
-         //   composable("contact") { ContactScreen(user, content,) }
             composable("dashboard") {
                 PollWhileStarted(SYNC_INTERVAL_MS) { content.refreshClients() }
                 DashboardScreen(content)
             }
             composable("contact") { ContactScreen(user, content, ::openWhatsApp) }
-
-//            composable("courses") { CoursesScreen(content) }
         }
         }
     }

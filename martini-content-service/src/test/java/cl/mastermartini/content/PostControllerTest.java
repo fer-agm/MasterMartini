@@ -24,43 +24,55 @@ class PostControllerTest {
 
     private static final String VALID = """
             {"title":"Nueva línea de productos","body":"Conoce nuestra nueva margarina de hoja para bollería",
-             "videoUrl":"","authorName":"Marketing Demo"}""";
+             "videoUrl":""}""";
+
+    private static String marketing() { return TestTokens.bearer(5, "MARKETING", "Marketing Demo"); }
 
     private int createAsMarketing() throws Exception {
         String body = mvc.perform(post("/api/posts").contentType(MediaType.APPLICATION_JSON)
-                        .header("X-User-Id", "5").header("X-User-Role", "MARKETING").content(VALID))
+                        .header("Authorization", marketing()).content(VALID))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         return JsonPath.read(body, "$.id");
     }
 
     @Test
-    void marketingCreatesPostAndItIsListed() throws Exception {
+    void marketingCreatesPostAndAuthorComesFromTheToken() throws Exception {
         mvc.perform(post("/api/posts").contentType(MediaType.APPLICATION_JSON)
-                        .header("X-User-Id", "5").header("X-User-Role", "MARKETING").content(VALID))
+                        .header("Authorization", marketing()).content(VALID))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").exists())
                 .andExpect(jsonPath("$.authorName").value("Marketing Demo"));
 
-        mvc.perform(get("/api/posts"))
+        mvc.perform(get("/api/posts").header("Authorization", TestTokens.bearer(3, "CLIENT", "Cliente")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].title").exists());
     }
 
     @Test
+    void postsNeedAToken() throws Exception {
+        mvc.perform(get("/api/posts")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/posts").contentType(MediaType.APPLICATION_JSON).content(VALID))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/posts").contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization", TestTokens.forged(5, "MARKETING")).content(VALID))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void chefAndClientCannotManagePosts() throws Exception {
         mvc.perform(post("/api/posts").contentType(MediaType.APPLICATION_JSON)
-                        .header("X-User-Id", "2").header("X-User-Role", "CHEF").content(VALID))
+                        .header("Authorization", TestTokens.bearer(2, "CHEF", "Chef")).content(VALID))
                 .andExpect(status().isForbidden());
         mvc.perform(post("/api/posts").contentType(MediaType.APPLICATION_JSON)
-                        .header("X-User-Id", "3").header("X-User-Role", "CLIENT").content(VALID))
+                        .header("Authorization", TestTokens.bearer(3, "CLIENT", "Cliente")).content(VALID))
                 .andExpect(status().isForbidden());
     }
 
     @Test
     void invalidPostReturns400() throws Exception {
         mvc.perform(post("/api/posts").contentType(MediaType.APPLICATION_JSON)
-                        .header("X-User-Id", "5").header("X-User-Role", "MARKETING")
+                        .header("Authorization", marketing())
                         .content("{\"title\":\"ab\",\"body\":\"corto\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fields.title").exists())
@@ -72,16 +84,16 @@ class PostControllerTest {
         int id = createAsMarketing();
 
         mvc.perform(put("/api/posts/" + id).contentType(MediaType.APPLICATION_JSON)
-                        .header("X-User-Id", "5").header("X-User-Role", "MARKETING")
+                        .header("Authorization", marketing())
                         .content(VALID.replace("Nueva línea de productos", "Título editado")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.title").value("Título editado"));
 
-        mvc.perform(delete("/api/posts/" + id).header("X-User-Id", "2").header("X-User-Role", "CHEF"))
+        mvc.perform(delete("/api/posts/" + id).header("Authorization", TestTokens.bearer(2, "CHEF", "Chef")))
                 .andExpect(status().isForbidden());
 
-        mvc.perform(delete("/api/posts/" + id).header("X-User-Id", "5").header("X-User-Role", "MARKETING"))
+        mvc.perform(delete("/api/posts/" + id).header("Authorization", marketing()))
                 .andExpect(status().isNoContent());
-        mvc.perform(get("/api/posts/" + id)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/posts/" + id).header("Authorization", marketing())).andExpect(status().isNotFound());
     }
 }

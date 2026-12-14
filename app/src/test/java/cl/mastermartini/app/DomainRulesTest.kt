@@ -1,6 +1,5 @@
 package cl.mastermartini.app
 
-import cl.mastermartini.app.domain.AccessCodes
 import cl.mastermartini.app.domain.Categories
 import cl.mastermartini.app.domain.QuizData
 import cl.mastermartini.app.domain.UserRole
@@ -108,11 +107,9 @@ class DomainRulesTest {
         assertEquals(listOf("WhatsApp"), dec[3])
     }
 
-    // ---- Roles y códigos ----
-    @Test fun rolesAndAccessCodes() {
+    // ---- Roles (los códigos de acceso los valida el servidor; la app ya no los trae) ----
+    @Test fun roles() {
         assertEquals(3, UserRole.values().size)
         assertEquals("Chef", UserRole.valueOf("CHEF").label)
-        assertEquals("CHEF2026", AccessCodes.CHEF)
-        assertEquals("MKT2026", AccessCodes.MARKETING)
     }
 }

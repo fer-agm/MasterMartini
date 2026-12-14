@@ -13,6 +13,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
+import retrofit2.HttpException
 
 sealed interface Session {
     data object Loading : Session
@@ -27,6 +28,8 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
     val loginForm = Forms.login()
     val registerForm = Forms.register()
     var error by mutableStateOf<String?>(null); private set
+    /** true cuando el error fue de conexión: la pantalla muestra el botón "Reintentar". */
+    var canRetry by mutableStateOf(false); private set
     var loading by mutableStateOf(false); private set
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -37,7 +40,7 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, Session.Loading)
 
-    fun clearError() { error = null }
+    fun clearError() { error = null; canRetry = false }
 
     /** El inicio de sesión se valida en el servidor; sin conexión solo entran cuentas ya guardadas en este teléfono. */
     fun login(onInvalid: () -> Unit) {
@@ -46,8 +49,8 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             loading = true
             when (val r = repo.login(loginForm.value("email"), loginForm.value("password"))) {
-                is AuthResult.Ok -> { error = null; settings.setUser(r.user.id); loginForm.reset() }
-                is AuthResult.Failed -> { error = r.message; onInvalid() }
+                is AuthResult.Ok -> { error = null; canRetry = false; settings.setSession(r.user.id, r.token); loginForm.reset() }
+                is AuthResult.Failed -> { error = r.message; canRetry = r.retryable; onInvalid() }
             }
             loading = false
         }
@@ -73,14 +76,21 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
                 f.value("password"), f.value("code")
             )
             when (result) {
-                is AuthResult.Ok -> { error = null; settings.setUser(result.user.id); registerForm.reset() }
-                is AuthResult.Failed -> { error = result.message; onInvalid() }
+                is AuthResult.Ok -> { error = null; canRetry = false; settings.setSession(result.user.id, result.token); registerForm.reset() }
+                is AuthResult.Failed -> { error = result.message; canRetry = result.retryable; onInvalid() }
             }
             loading = false
         }
     }
 
-    fun logout() { viewModelScope.launch { settings.setUser(-1) } }
+    fun logout() { viewModelScope.launch { settings.clearSession() } }
+
+    /** El servidor rechazó el token (venció): se cierra la sesión y la pantalla de inicio avisa el motivo. */
+    fun expireSession() {
+        error = "Tu sesión expiró. Inicia sesión de nuevo."
+        canRetry = false
+        logout()
+    }
 }
 
 class SettingsViewModel(app: Application) : AndroidViewModel(app) {
@@ -99,7 +109,6 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
     val recipes = repo.observeRecipes().state(emptyList())
     val posts = repo.observePosts().state(emptyList())
     val clients = repo.observeClients().state(emptyList())
-//    val courses = repo.observeCourses().state(emptyList())
 
     val recipeForm = Forms.recipe()
     val postForm = Forms.post()
@@ -112,10 +121,18 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
     var notice by mutableStateOf<String?>(null); private set
     fun consumeNotice() { notice = null }
 
+    /** true si el servidor rechazó el token (sesión vencida): la pantalla principal cierra la sesión. */
+    var unauthorized by mutableStateOf(false); private set
+    fun clearUnauthorized() { unauthorized = false }
+
     private var busy = false
 
     /** Trae recetas y publicaciones del servidor. La pantalla la llama cada pocos segundos mientras está abierta. */
-    suspend fun sync() { offline = repo.syncContent().isFailure }
+    suspend fun sync() {
+        val result = repo.syncContent()
+        offline = result.isFailure
+        unauthorized = (result.exceptionOrNull() as? HttpException)?.code() == 401
+    }
 
     /** Panel de Marketing: clientes de la base central. */
     suspend fun refreshClients() { repo.refreshClients() }
@@ -143,7 +160,7 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
         val f = recipeForm
         if (!f.validateAll()) { onInvalid(); return }
         write(onInvalid, { f.reset(); onDone() }) {
-            repo.addRecipe(user, RecipeEntity(
+            repo.addRecipe(RecipeEntity(
                 title = f.value("title").trim(), category = f.value("category"),
                 description = f.value("description").trim(), ingredients = f.value("ingredients").trim(),
                 steps = f.value("steps").trim(), videoUrl = f.value("videoUrl").trim(),
@@ -162,12 +179,12 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
         f.set("videoUrl", r.videoUrl)
     }
 
-    fun updateRecipe(user: UserEntity, original: RecipeEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
+    fun updateRecipe(original: RecipeEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
         val f = recipeForm
         if (!f.validateAll()) { onInvalid(); return }
         write(onInvalid, { f.reset(); onDone() }) {
             // copy() conserva id, autor y fecha de creación
-            repo.updateRecipe(user, original.copy(
+            repo.updateRecipe(original.copy(
                 title = f.value("title").trim(), category = f.value("category"),
                 description = f.value("description").trim(), ingredients = f.value("ingredients").trim(),
                 steps = f.value("steps").trim(), videoUrl = f.value("videoUrl").trim()))
@@ -178,7 +195,7 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
         val f = postForm
         if (!f.validateAll()) { onInvalid(); return }
         write(onInvalid, { f.reset(); onDone() }) {
-            repo.addPost(user, PostEntity(title = f.value("title").trim(), body = f.value("body").trim(),
+            repo.addPost(PostEntity(title = f.value("title").trim(), body = f.value("body").trim(),
                 videoUrl = f.value("videoUrl").trim(), authorName = user.name))
         }
     }
@@ -191,23 +208,23 @@ class ContentViewModel(app: Application) : AndroidViewModel(app) {
         f.set("videoUrl", p.videoUrl)
     }
 
-    fun updatePost(user: UserEntity, original: PostEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
+    fun updatePost(original: PostEntity, onInvalid: () -> Unit, onDone: () -> Unit) {
         val f = postForm
         if (!f.validateAll()) { onInvalid(); return }
         write(onInvalid, { f.reset(); onDone() }) {
             // copy() conserva id, autor y fecha original
-            repo.updatePost(user, original.copy(
+            repo.updatePost(original.copy(
                 title = f.value("title").trim(), body = f.value("body").trim(),
                 videoUrl = f.value("videoUrl").trim()))
         }
     }
 
-    fun deleteRecipe(user: UserEntity, id: Long) {
-        write(onInvalid = {}, onDone = {}) { repo.deleteRecipe(user, id) }
+    fun deleteRecipe(id: Long) {
+        write(onInvalid = {}, onDone = {}) { repo.deleteRecipe(id) }
     }
 
-    fun deletePost(user: UserEntity, id: Long) {
-        write(onInvalid = {}, onDone = {}) { repo.deletePost(user, id) }
+    fun deletePost(id: Long) {
+        write(onInvalid = {}, onDone = {}) { repo.deletePost(id) }
     }
 }
 

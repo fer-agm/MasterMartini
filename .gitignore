@@ -1,3 +1,4 @@
+# Android / Gradle
 *.iml
 .gradle/
 .idea/
@@ -6,29 +7,29 @@ local.properties
 /captures
 .externalNativeBuild
 .cxx
-
 .kotlin/
 
+# Compilados
 *.apk
 *.aab
 *.ap_
 *.dex
+app/release/
 
+# Firma del APK y secretos (NUNCA se suben)
 *.jks
 *.keystore
 keystore.properties
-
 secrets.properties
 .env
 
+# Microservicios Spring Boot (OJO: "data/" a secas ignoraría también el paquete app/.../data de la app)
+martini-*-service/target/
+martini-*-service/data/
+*.mv.db
+
+# Sistema / registros
 .DS_Store
 Thumbs.db
-
 *.log
 *.hprof
-
-keystore.properties
-*.jks
-*.keystore
-
-

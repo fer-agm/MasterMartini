@@ -1,36 +1,28 @@
 package cl.mastermartini.content.security;
 
-import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * Reglas de negocio de quién puede escribir. La app envía X-User-Id y X-User-Role.
- *
- * OJO: sin tokens (JWT) estas cabeceras las declara el propio cliente, así que sirven para hacer
- * cumplir las reglas del negocio, pero NO son seguridad real. Para producción hay que validar un
- * token firmado emitido por martini-contact-service (login).
+ * Reglas de negocio de quién puede escribir. La identidad sale de un token JWT firmado, validado por
+ * {@link JwtVerifier}: el cliente ya no puede declararse otro rol.
  */
 @Component
 public class AccessPolicy {
     public static final String CLIENT = "CLIENT";
     public static final String CHEF = "CHEF";
     public static final String MARKETING = "MARKETING";
-    private static final Set<String> ROLES = Set.of(CLIENT, CHEF, MARKETING);
 
-    public record Actor(Long id, String role) {
-        public boolean isMarketing() { return MARKETING.equals(role); }
-        public boolean isClient() { return CLIENT.equals(role); }
+    private final JwtVerifier jwt;
+
+    public AccessPolicy(JwtVerifier jwt) {
+        this.jwt = jwt;
     }
 
-    public Actor actor(Long userId, String role) {
-        if (userId == null || role == null || role.isBlank())
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Falta identificar al usuario");
-        String normalized = role.trim().toUpperCase();
-        if (!ROLES.contains(normalized))
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Rol desconocido");
-        return new Actor(userId, normalized);
+    /** Identifica a quien llama (401 si el token falta o no es válido). */
+    public Actor actor(String authorization) {
+        return jwt.authenticate(authorization);
     }
 
     /** Chef y Marketing crean recetas; los clientes no. */

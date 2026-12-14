@@ -13,11 +13,6 @@ object Categories {
     val businessSizes = listOf("Micro", "Pequeño", "Mediano", "Grande")
 }
 
-object AccessCodes {
-    const val CHEF = "CHEF2026"
-    const val MARKETING = "MKT2026"
-}
-
 data class QuizQuestion(val text: String, val options: List<String>, val multi: Boolean = false)
 
 object QuizData {
